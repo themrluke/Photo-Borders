@@ -23,7 +23,7 @@ Original photos are only read, never changed.
 5. **Export.** Click **Export**, choose a preset, then pick a folder. It starts in the last one you used. The slides are saved there in a new folder, numbered in posting order.
 6. **Post.** When the export finishes, click **AirDrop all** on the same page and pick your iPhone. Then add the slides to Instagram in number order.
 
-The small arrow next to each slider puts it back to its default. For the gap between halves or cut-out backgrounds, that is the border width.
+To set an exact value, click the number above a slider, type, and press Return. The small arrow next to each slider puts it back to its default. For the gap between halves or cut-out backgrounds, that is the border width.
 
 Your post is saved as you work and comes back when you reopen the app. **New post** clears it, but does not touch your photos or exports.
 
@@ -32,6 +32,8 @@ Your post is saved as you work and comes back when you reopen the app. **New pos
 Click **Add text**, type in English or Chinese, and drag it into place. Choose its font, size, colour, opacity and spacing on the right, or turn on **Vertical**.
 
 You do not need a grid or a cut-out layout for this. It works on a single photo.
+
+Click **Font** to see every font drawn in its own style. Point at one to try it on the slide, and click to keep it.
 
 Text starts **behind the subject**; turn that off to put it in front. If the wrong thing is covering the text, change **In front of the text**:
 

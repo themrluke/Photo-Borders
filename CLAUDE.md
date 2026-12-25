@@ -50,6 +50,9 @@ Look at the exported pictures as well as running checks.
 - Compare versions as PNG. JPEG exaggerates one-level differences.
 - Subject detection once gave a very slightly different edge (766 pixels, at most 5 levels) in one run of the same version. Repeat before blaming a change.
 
+- A font being pointed at lives in `Store.tryFont` and is only drawn. Never write it into the post, or it would be saved and exported.
+- While a slider's number is being typed, `Typing` handles Return and Escape itself, so they don't also press the export page's buttons.
+
 ## Keep it light
 
 - Idle use should stay at about 0% of a processor core: no timers, polling or background work while nothing changes.

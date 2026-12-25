@@ -137,6 +137,18 @@ final class Store: ObservableObject {
             if let w = self.frontWanted[key], w.0 != style { self.settle(key, now: false) { self.runFront(key) } } } }
     }
     var fromWords: Words?
+    // The font being pointed at in the list. It is only drawn, never put in the post, so it can't be saved or exported.
+    @Published var fontsFor: UUID?
+    @Published var fontSearch = ""
+    @Published var tryFont: (id: UUID, font: String)?
+    func point(at font: String, _ id: UUID, _ over: Bool) {
+        if over { if fontsFor == id { tryFont = (id, font) } } else if tryFont?.font == font { tryFont = nil }
+    }
+    func closeFonts() { if fontsFor != nil { fontsFor = nil }; if tryFont != nil { tryFont = nil } }
+    func trying(_ s: Slide) -> Slide {
+        guard let t = tryFont, let i = s.texts.firstIndex(where: { $0.id == t.id }) else { return s }
+        var c = s; c.texts[i].font = t.font; return c
+    }
     // Export presets
     @Published var exporting = false
     @Published var onlyThis = false
@@ -367,13 +379,63 @@ struct SlideView: View {
         }
     }
 }
+/// Typing a number in place of a slider's value. Return, Tab or a click elsewhere applies it; Escape leaves it as it was.
+final class Typing: ObservableObject {
+    @Published var on = false
+    @Published var hover = false
+    @Published var text = ""
+    private var first = "", monitor: Any?, apply: (Double) -> Void = { _ in }
+    func begin(_ v: Double, _ f: @escaping (Double) -> Void) {
+        guard !on else { return }
+        text = "\(Int(v.rounded()))"; first = text; apply = f; on = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] e in
+            guard let self, self.on else { return e }
+            if e.type == .keyDown {
+                if e.keyCode == 53 { self.end(keep: false); return nil }                        // Escape
+                if [36, 76, 48].contains(e.keyCode) { self.end(keep: true); return nil }        // Return, Enter, Tab
+                // shortcuts such as Export and Quit must see the new value; copy, paste and undo stay in the box
+                if e.modifierFlags.contains(.command), !["a", "c", "v", "x", "z"].contains(e.charactersIgnoringModifiers?.lowercased() ?? "") { self.end(keep: true) }
+                return e
+            }
+            if let box = e.window?.firstResponder as? NSView, box is NSTextView, box.bounds.insetBy(dx: -4, dy: -4).contains(box.convert(e.locationInWindow, from: nil)) { return e }
+            self.end(keep: true); return e
+        }
+    }
+    func end(keep: Bool) {
+        guard on else { return }
+        if let m = monitor { NSEvent.removeMonitor(m) }; monitor = nil; on = false
+        if keep, text != first, let v = Self.number(text) { apply(v) }
+        apply = { _ in }
+    }
+    /// Accepts "78", "78 px", "78%" and "78,5".
+    static func number(_ t: String) -> Double? {
+        let c = t.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "px", with: "", options: .caseInsensitive).replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespaces)
+        guard let v = Double(c), v.isFinite else { return nil }; return v
+    }
+    deinit { if let m = monitor { NSEvent.removeMonitor(m) } }
+}
 struct Knob: View {
-    let title: String; @Binding var v: Double; let range: ClosedRange<Double>; var unit = "px"; let normal: Double
+    let title: String; @Binding var v: Double; let range: ClosedRange<Double>; var unit = "px"; var step = 1.0; let normal: Double
+    @StateObject var typing = Typing()
+    @FocusState var focused: Bool
     var body: some View { VStack(alignment: .leading, spacing: 3) {
-        HStack { Text(title); Spacer(); Text("\(Int(v.rounded())) \(unit)").monospacedDigit().foregroundStyle(.secondary) }
-        HStack(spacing: 6) { Slider(value: Binding(get: { v }, set: { v = $0.rounded() }), in: range).labelsHidden().frame(maxWidth: .infinity)
+        HStack(spacing: 4) { Text(title); Spacer()
+            if typing.on {
+                TextField(title, text: $typing.text).labelsHidden().textFieldStyle(.plain).multilineTextAlignment(.trailing).monospacedDigit().focused($focused)
+                    .frame(width: 48).padding(.horizontal, 4).background(.quaternary, in: RoundedRectangle(cornerRadius: 4)).overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.accentColor))
+                    .onAppear { focused = true; DispatchQueue.main.async { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) } }
+                if !unit.isEmpty { Text(unit).foregroundStyle(.secondary) }
+            } else {
+                Button { typing.begin(v) { v = min(range.upperBound, max(range.lowerBound, $0.rounded())) } } label: {
+                    Text("\(Int(v.rounded())) \(unit)").monospacedDigit().foregroundStyle(.secondary).padding(.horizontal, 4)
+                        .background(typing.hover ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 4)).contentShape(Rectangle())
+                }.buttonStyle(.plain).onHover { typing.hover = $0 }.help("Click to type a value").accessibilityLabel("Type a value for \(title)")
+            }
+        }
+        HStack(spacing: 6) { Slider(value: Binding(get: { v }, set: { v = min(range.upperBound, max(range.lowerBound, ($0 / step).rounded() * step)) }), in: range).labelsHidden().frame(maxWidth: .infinity)
             Button { v = normal } label: { Image(systemName: "arrow.counterclockwise").imageScale(.small).frame(width: 18, height: 18).contentShape(Rectangle()) }
-                .buttonStyle(.borderless).disabled(abs(v - normal) < 0.01).help("Reset to \(Int(normal)) \(unit)").accessibilityLabel("Reset \(title)") } } }
+                .buttonStyle(.borderless).disabled(abs(v - normal) < 0.01).help("Reset to \(Int(normal)) \(unit)").accessibilityLabel("Reset \(title)") } }
+        .onDisappear { typing.end(keep: false) } }
 }
 struct CutPanel: View {
     @EnvironmentObject var st: Store
@@ -466,7 +528,7 @@ struct Main: View {
             Divider()
             Group {
                 if let i = st.index(st.sel) {
-                    VStack(spacing: 10) { SlideView(slide: st.p.slides[i], live: true).id(st.p.slides[i].id)
+                    VStack(spacing: 10) { SlideView(slide: st.trying(st.p.slides[i]), live: true).id(st.p.slides[i].id)
                         Text("Drag to move. Scroll or pinch to zoom. Double-click a photo to reset it.").font(.callout).foregroundStyle(.secondary) }.padding(20)
                 } else {
                     VStack(spacing: 14) { Text("Drop your HEIC photos here").font(.title2)

@@ -75,6 +75,8 @@ enum Fonts {
     static func members(_ family: String) -> [(ps: String, name: String)] {
         (NSFontManager.shared.availableMembers(ofFontFamily: family) ?? []).compactMap { m in (m[0] as? String).map { ($0, m[1] as? String ?? $0) } }
     }
+    /// False for picture fonts, whose own names can't be read when drawn in them.
+    static func readable(_ ps: String) -> Bool { !(NSFont(name: ps, size: 12)?.fontDescriptor.symbolicTraits.contains(.classSymbolic) ?? false) && !ps.contains("Ornament") && !ps.contains("Dingbat") }
     static func family(_ ps: String) -> String { NSFont(name: ps, size: 12)?.familyName ?? "" }
     /// A bold style if the family has one, since big words over photos read better bold.
     static func start(_ family: String) -> String { let m = members(family); return (m.first { $0.name == "Bold" } ?? m.first { $0.name == "Semibold" } ?? m.first)?.ps ?? "PingFangSC-Semibold" }
@@ -136,6 +138,39 @@ struct FrontLayer: View {
     }
 }
 let swatches: [[Double]] = [[1, 1, 1], [0, 0, 0], [0.96, 0.9, 0.78], [0.99, 0.82, 0.2], [0.98, 0.5, 0.15], [0.85, 0.12, 0.14], [0.96, 0.45, 0.65], [0.5, 0.3, 0.75], [0.15, 0.4, 0.85], [0.35, 0.75, 0.9], [0.15, 0.5, 0.3]]
+/// Every font drawn in its own style. Pointing at one shows it on the slide; only a click keeps it.
+struct FontList: View {
+    @EnvironmentObject var st: Store
+    @Binding var w: Words
+    var body: some View {
+        let now = Fonts.family(w.font), find = st.fontSearch.trimmingCharacters(in: .whitespaces)
+        func some(_ a: [String]) -> [String] { find.isEmpty ? a : a.filter { $0.localizedCaseInsensitiveContains(find) } }
+        let both = some(Fonts.split.both), latin = some(Fonts.split.latin)
+        return VStack(spacing: 0) {
+            TextField("Search fonts", text: $st.fontSearch).textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).padding(8)
+            ScrollViewReader { r in
+                ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
+                    if !both.isEmpty { head("Chinese and English"); ForEach(both, id: \.self) { row($0, now, "你好") } }
+                    if !latin.isEmpty { head("English"); ForEach(latin, id: \.self) { row($0, now, "") } }
+                    if both.isEmpty && latin.isEmpty { Text("No fonts match").foregroundStyle(.secondary).padding(12) }
+                }.padding(.bottom, 6) }
+                .onAppear { r.scrollTo(now, anchor: .center) }.id(find)     // a new search starts from the top
+            }
+        }.frame(width: 280, height: 380).onDisappear { st.closeFonts() }
+    }
+    func head(_ t: String) -> some View { Text(t).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2) }
+    func row(_ f: String, _ now: String, _ more: String) -> some View {
+        let ps = f == now ? w.font : Fonts.start(f), lit = st.tryFont?.font == ps
+        return Button { w.font = ps; st.closeFonts() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark").imageScale(.small).opacity(f == now ? 1 : 0)
+                Text(f).font(Fonts.readable(ps) ? .custom(ps, fixedSize: 16) : .system(size: 14)).lineLimit(1)
+                Spacer(minLength: 4)
+                if !more.isEmpty { Text(more).font(.custom(ps, fixedSize: 16)).lineLimit(1) }
+            }.padding(.horizontal, 8).frame(height: 28).background(lit ? AnyShapeStyle(Color.accentColor.opacity(0.3)) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 5)).contentShape(Rectangle())
+        }.buttonStyle(.plain).padding(.horizontal, 4).id(f).accessibilityLabel(f).onHover { st.point(at: ps, w.id, $0) }
+    }
+}
 struct WordsPanel: View {
     @EnvironmentObject var st: Store
     @Binding var s: Slide
@@ -149,7 +184,7 @@ struct WordsPanel: View {
                     if let e = st.frontErrors[k] { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                     else if st.fronts[k] == nil { Text("Finding the subject…").foregroundStyle(.secondary) } } }
                 if s.frontMode == "sky" || cells.contains(where: { i in s.photos[i].flatMap { st.fronts[Store.frontKey($0, s)]?.usedSky } ?? false }) {
-                    Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = ($0 / 5).rounded() * 5 / 100 }), range: 0...100, unit: "%", normal: 40) }
+                    Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = $0 / 100 }), range: 0...100, unit: "%", step: 5, normal: 40) }
                 Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0)
             }
         }
@@ -157,9 +192,9 @@ struct WordsPanel: View {
             Section {
                 TextField("Text", text: $w.text, axis: .vertical).labelsHidden().lineLimit(1...4)
                 Toggle("Behind the subject", isOn: $w.behind)
-                Picker("Font", selection: Binding(get: { Fonts.family(w.font) }, set: { w.font = Fonts.start($0) })) {
-                    Section("Chinese and English") { ForEach(Fonts.split.both, id: \.self) { Text($0).tag($0) } }
-                    Section("English") { ForEach(Fonts.split.latin, id: \.self) { Text($0).tag($0) } }
+                LabeledContent("Font") {
+                    Button { st.fontSearch = ""; st.fontsFor = w.id } label: { HStack(spacing: 5) { Text(Fonts.family(w.font)).lineLimit(1); Image(systemName: "chevron.up.chevron.down").imageScale(.small) } }
+                        .popover(isPresented: Binding(get: { st.fontsFor == w.id }, set: { if !$0 { st.closeFonts() } }), arrowEdge: .bottom) { FontList(w: $w).environmentObject(st) }
                 }
                 let m = Fonts.members(Fonts.family(w.font))
                 if m.count > 1 { Picker("Style", selection: $w.font) { ForEach(m, id: \.ps) { Text($0.name).tag($0.ps) } } }
