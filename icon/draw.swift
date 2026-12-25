@@ -27,12 +27,12 @@ func sys(_ w: NSFont.Weight, _ d: NSFontDescriptor.SystemDesign) -> NSFont { NSF
 func named(_ n: String) -> NSFont { guard let f = NSFont(name: n, size: 100) else { fatalError("no font " + n) }; return f }
 func draw(_ g: CGContext) {     // on a 1024 square, y up
     let b = CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824), cornerWidth: 186, cornerHeight: 186, transform: nil)
-    g.saveGState(); g.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: c(0, 0.3)); fill(g, b, c(0xe56a19)); g.restoreGState()
+    g.saveGState(); g.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: c(0, 0.3)); fill(g, b, c(0xe56500)); g.restoreGState()
     g.addPath(b); g.clip()
-    fade(g, 0xffa650, 0xf58a35)
-    fill(g, sky(B, dy: -10), c(0xf8944a))
-    fill(g, sky(A, dy: -110, flip: true), c(0xee7a2c))
-    fill(g, sky(C, dy: -40), c(0xdc6119))
+    fade(g, 0xffb073, 0xff9647)
+    fill(g, sky(B, dy: -10), c(0xff7f06))
+    fill(g, sky(A, dy: -110, flip: true), c(0xe56500))
+    fill(g, sky(C, dy: -40), c(0xc74900))
     pb(g, sys(.heavy, .default), 260, 512, 390)
 }
 let out = CommandLine.arguments[1]
