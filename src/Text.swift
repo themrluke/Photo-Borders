@@ -1,0 +1,215 @@
+import SwiftUI
+import AppKit
+import CoreImage
+
+struct Words: Codable, Identifiable, Equatable {
+    var id = UUID(); var text = "香港 Hong Kong"; var font = "PingFangSC-Semibold"
+    var size = 170.0                        // pixels on a 1080-wide slide
+    var color = [1.0, 1.0, 1.0]; var alpha = 1.0
+    var x = 0.0, y = -0.5                   // centre, -1...1 across the slide
+    var behind = true, vertical = false
+    var spacing = 0.0, align = 1            // letter spacing in % of size; 0 left, 1 centre, 2 right
+}
+private let textCache: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.countLimit = 60; return c }()
+
+/// The words as a picture at exactly the size they are needed. The preview and the export both use this.
+func wordsImage(_ w: Words, unit u: Double) -> CGImage? {
+    guard !w.text.isEmpty else { return nil }
+    let key = "\(w.text)|\(w.font)|\(w.size)|\(w.color)|\(w.alpha)|\(w.vertical)|\(w.spacing)|\(w.align)|\(u)" as NSString
+    if let c = textCache.object(forKey: key) { return c }
+    let size = max(1, w.size * u), para = NSMutableParagraphStyle()
+    para.alignment = w.vertical || w.align == 1 ? .center : w.align == 0 ? .left : .right
+    let str = w.vertical ? w.text.filter { !$0.isNewline }.map(String.init).joined(separator: "\n") : w.text
+    let a = NSAttributedString(string: str, attributes: [.font: NSFont(name: w.font, size: size) ?? .systemFont(ofSize: size, weight: .bold), .paragraphStyle: para,
+        .kern: w.vertical ? 0 : size * w.spacing / 100, .foregroundColor: NSColor(srgbRed: w.color[0], green: w.color[1], blue: w.color[2], alpha: w.alpha)])
+    let b = a.boundingRect(with: NSSize(width: 100_000, height: 100_000), options: [.usesLineFragmentOrigin, .usesFontLeading])
+    let pad = (size * 0.35).rounded(.up), pw = Int(b.width.rounded(.up) + pad * 2), ph = Int(b.height.rounded(.up) + pad * 2)
+    guard pw < 20_000, ph < 20_000, let c = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    c.setShouldSmoothFonts(false)
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+    a.draw(with: NSRect(x: pad, y: pad, width: b.width.rounded(.up), height: b.height.rounded(.up)), options: [.usesLineFragmentOrigin, .usesFontLeading])
+    NSGraphicsContext.restoreGraphicsState()
+    guard let i = c.makeImage() else { return nil }
+    textCache.setObject(i, forKey: key); return i
+}
+func wordsRect(_ w: Words, _ i: CGImage, canvas c: CGSize) -> CGRect {
+    let s = CGSize(width: Double(i.width), height: Double(i.height))
+    return CGRect(x: (c.width / 2 * (1 + w.x) - s.width / 2).rounded(), y: (c.height / 2 * (1 + w.y) - s.height / 2).rounded(), width: s.width, height: s.height)
+}
+/// Which photos have words passing behind their subject. The cut-out layout uses its own subject instead.
+func cellsBehindWords(_ s: Slide, _ p: Project) -> [Int] {
+    guard s.layout != .cutout else { return [] }
+    let c = canvasSize(s, p, unit: 1), r = s.texts.filter(\.behind).compactMap { w in wordsImage(w, unit: 1).map { wordsRect(w, $0, canvas: c) } }
+    return frames(s, p, unit: 1).enumerated().compactMap { i, f in i < s.photos.count && s.photos[i] != nil && r.contains { $0.intersects(f) } ? i : nil }
+}
+/// What stands in front of the words in one photo.
+func frontSubject(_ ph: Photo, _ s: Slide) throws -> Subject {
+    switch s.frontMode {
+    case "subject": return try findSubject(ph.url, who: 0)
+    case "sky": return try findNotSky(ph.url, reach: s.skyReach)
+    default:
+        if let a = try? findSubject(ph.url, who: 0) { return a }
+        if let b = try? findNotSky(ph.url, reach: s.skyReach) { return b }
+        throw Oops("No subject or sky found in \(ph.name), so the words are in front there.")
+    }
+}
+struct FrontPreview { let image: NSImage, box: CGRect, usedSky: Bool }   // box in photo pixels, top-left origin
+func frontPreview(_ ph: Photo, _ s: Slide, scale k: Double) throws -> FrontPreview {
+    let sub = try frontSubject(ph, s), z = min(1, 2200 / max(sub.box.width, sub.box.height))
+    let cut = try cutImage(ph.url, sub, trim: s.trimPx / k, soft: s.softPx / k).transformed(by: .init(translationX: -sub.box.minX, y: -sub.box.minY)).applyingFilter("CILanczosScaleTransform", parameters: ["inputScale": z])
+    let size = CGRect(x: 0, y: 0, width: (sub.box.width * z).rounded(.down), height: (sub.box.height * z).rounded(.down))
+    guard let cg = ci.createCGImage(cut, from: size, format: .RGBA8, colorSpace: sRGB) else { throw Oops("Mask failed") }
+    return FrontPreview(image: NSImage(cgImage: cg, size: size.size), box: CGRect(x: sub.box.minX, y: sub.size.height - sub.box.maxY, width: sub.box.width, height: sub.box.height), usedSky: sub.isSky)
+}
+
+// ---------- Fonts ----------
+enum Fonts {
+    static let split: (both: [String], latin: [String]) = {
+        let all = NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        var a: [String] = [], b: [String] = []
+        for f in all { guard let m = members(f).first, let n = NSFont(name: m.ps, size: 12) else { continue }
+            let c = n.coveredCharacterSet
+            if c.contains("的" as Unicode.Scalar) && c.contains("人" as Unicode.Scalar) { a.append(f) } else if c.contains("A" as Unicode.Scalar) && c.contains("e" as Unicode.Scalar) { b.append(f) } }
+        return (a, b)
+    }()
+    static func members(_ family: String) -> [(ps: String, name: String)] {
+        (NSFontManager.shared.availableMembers(ofFontFamily: family) ?? []).compactMap { m in (m[0] as? String).map { ($0, m[1] as? String ?? $0) } }
+    }
+    static func family(_ ps: String) -> String { NSFont(name: ps, size: 12)?.familyName ?? "" }
+    /// A bold style if the family has one, since big words over photos read better bold.
+    static func start(_ family: String) -> String { let m = members(family); return (m.first { $0.name == "Bold" } ?? m.first { $0.name == "Semibold" } ?? m.first)?.ps ?? "PingFangSC-Semibold" }
+}
+
+// ---------- In the window ----------
+struct WordsLayer: View {
+    @EnvironmentObject var st: Store
+    let slide: Slide, behind: Bool, canvas: CGSize, u: Double
+    var body: some View {
+        // drawn at double size so it stays crisp on a Retina screen
+        ForEach(slide.texts.filter { $0.behind == behind }) { w in
+            if let i = wordsImage(w, unit: 1) { let r = wordsRect(w, i, canvas: CGSize(width: canvas.width / u, height: canvas.height / u))
+                Image(decorative: i, scale: 1).resizable().interpolation(.high).frame(width: r.width * u, height: r.height * u).position(x: r.midX * u, y: r.midY * u) }
+        }.allowsHitTesting(false)
+    }
+}
+/// Invisible handles on top, so words can be dragged even when they sit behind someone.
+struct WordsHandles: View {
+    @EnvironmentObject var st: Store
+    let slide: Slide, canvas: CGSize, u: Double
+    var body: some View {
+        ForEach(Array(slide.texts.enumerated()), id: \.element.id) { n, w in
+            if let i = wordsImage(w, unit: 1) { let pad = w.size * 0.3, r = wordsRect(w, i, canvas: CGSize(width: canvas.width / u, height: canvas.height / u)).insetBy(dx: pad, dy: pad)
+                Color.clear.contentShape(Rectangle()).frame(width: max(8, r.width * u), height: max(8, r.height * u))
+                    .onHover { h in if st.hover?.0 != slide.id { if h { st.hover = (slide.id, [10 + n]) } } else if h { st.hover?.1.insert(10 + n) } else { st.hover?.1.remove(10 + n) } }
+                    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global).onChanged { g in
+                        let b = st.fromWords ?? w; st.fromWords = b
+                        guard let k = st.index(slide.id), let j = st.p.slides[k].texts.firstIndex(where: { $0.id == w.id }) else { return }
+                        func snap(_ v: Double) -> Double { abs(v) < 0.012 ? 0 : min(1.2, max(-1.2, v)) }   // catches the exact centre
+                        st.p.slides[k].texts[j].x = snap(b.x + g.translation.width / (canvas.width / 2)); st.p.slides[k].texts[j].y = snap(b.y + g.translation.height / (canvas.height / 2))
+                    }.onEnded { _ in st.fromWords = nil })
+                    .position(x: r.midX * u, y: r.midY * u) }
+        }
+    }
+}
+struct FrontLayer: View {
+    @EnvironmentObject var st: Store
+    let slide: Slide, i: Int, u: Double
+    var body: some View {
+        let fr = frames(slide, st.p, unit: 1), f = fr[i]
+        if let ph = slide.photos[i] {
+            let key = Store.frontKey(ph, slide), pl = placement(ph, f)
+            ZStack {
+                Color.clear
+                if let c = st.fronts[key] { let k = pl.scale * u
+                    Image(nsImage: c.image).resizable().interpolation(.high).frame(width: c.box.width * k, height: c.box.height * k)
+                        .position(x: (pl.rect.minX - f.minX) * u + c.box.midX * k, y: (pl.rect.minY - f.minY) * u + c.box.midY * k) }
+            }
+            .frame(width: f.width * u, height: f.height * u).clipped()
+            .mask { if slide.layout == .swap && i < 2 { let b = fr[i + 2]   // the box in the middle stays on top
+                Path { q in q.addRect(CGRect(x: 0, y: 0, width: f.width * u, height: f.height * u)); q.addRect(CGRect(x: (b.minX - f.minX) * u, y: (b.minY - f.minY) * u, width: b.width * u, height: b.height * u)) }.fill(style: FillStyle(eoFill: true)) } else { Rectangle() } }
+            .position(x: f.midX * u, y: f.midY * u).allowsHitTesting(false)
+            .onAppear { st.needFront(ph, slide, pl.scale) }
+            .onChange(of: key + Store.frontStyle(ph, slide)) { _, _ in st.needFront(ph, slide, pl.scale) }
+        }
+    }
+}
+let swatches: [[Double]] = [[1, 1, 1], [0, 0, 0], [0.96, 0.9, 0.78], [0.99, 0.82, 0.2], [0.98, 0.5, 0.15], [0.85, 0.12, 0.14], [0.96, 0.45, 0.65], [0.5, 0.3, 0.75], [0.15, 0.4, 0.85], [0.35, 0.75, 0.9], [0.15, 0.5, 0.3]]
+struct WordsPanel: View {
+    @EnvironmentObject var st: Store
+    @Binding var s: Slide
+    var body: some View {
+        Section("Text") {
+            Button("Add text") { var w = Words(); if let l = s.texts.last { w = l; w.id = UUID(); w.y = min(0.8, l.y + 0.3) }; s.texts.append(w) }
+            if s.texts.contains(where: \.behind) && s.layout != .cutout {
+                Picker("In front of the text", selection: $s.frontMode) { Text("Automatic").tag("auto"); Text("The subject").tag("subject"); Text("All but the sky").tag("sky") }
+                ForEach(cellsBehindWords(s, st.p), id: \.self) { i in if let ph = s.photos[i] { let k = Store.frontKey(ph, s)
+                    if let e = st.frontErrors[k] { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                    else if st.fronts[k] == nil { Text("Finding the subject…").foregroundStyle(.secondary) } } }
+                if s.frontMode == "sky" || cellsBehindWords(s, st.p).contains(where: { i in s.photos[i].flatMap { st.fronts[Store.frontKey($0, s)]?.usedSky } ?? false }) {
+                    Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = ($0 / 5).rounded() * 5 / 100 }), range: 0...100, unit: "%") }
+                Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: ""); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "")
+            }
+        }
+        ForEach($s.texts) { $w in
+            Section {
+                TextField("Text", text: $w.text, axis: .vertical).labelsHidden().lineLimit(1...4)
+                Toggle("Behind the subject", isOn: $w.behind)
+                Picker("Font", selection: Binding(get: { Fonts.family(w.font) }, set: { w.font = Fonts.start($0) })) {
+                    Section("Chinese and English") { ForEach(Fonts.split.both, id: \.self) { Text($0).tag($0) } }
+                    Section("English") { ForEach(Fonts.split.latin, id: \.self) { Text($0).tag($0) } }
+                }
+                let m = Fonts.members(Fonts.family(w.font))
+                if m.count > 1 { Picker("Style", selection: $w.font) { ForEach(m, id: \.ps) { Text($0.name).tag($0.ps) } } }
+                Knob(title: "Size", v: $w.size, range: 20...900)
+                ColorPicker("Colour", selection: Binding(get: { Color(.sRGB, red: w.color[0], green: w.color[1], blue: w.color[2]) },
+                    set: { if let c = NSColor($0).usingColorSpace(.sRGB) { w.color = [c.redComponent, c.greenComponent, c.blueComponent].map { min(1, max(0, $0)) } } }), supportsOpacity: false)
+                HStack(spacing: 5) { ForEach(swatches, id: \.self) { c in
+                    Button { w.color = c } label: { Circle().fill(Color(.sRGB, red: c[0], green: c[1], blue: c[2])).overlay(Circle().stroke(.gray.opacity(0.6))).frame(width: 17, height: 17) }.buttonStyle(.plain) } }
+                Knob(title: "Opacity", v: Binding(get: { w.alpha * 100 }, set: { w.alpha = $0 / 100 }), range: 5...100, unit: "%")
+                Toggle("Vertical", isOn: $w.vertical)
+                if !w.vertical { Knob(title: "Letter spacing", v: $w.spacing, range: -20...100, unit: "%")
+                    if w.text.contains("\n") { Picker("Align", selection: $w.align) { Text("Left").tag(0); Text("Centre").tag(1); Text("Right").tag(2) } } }
+                HStack { Button("Centre across") { w.x = 0 }; Button("Remove", role: .destructive) { let id = w.id; s.texts.removeAll { $0.id == id } } }
+            } header: { Text(w.text.isEmpty ? "Empty text" : w.text).lineLimit(1) }
+        }
+    }
+}
+
+// ---------- Export presets ----------
+struct Preset: Codable, Equatable { var name: String, ratioH: Int, outW: Int, png: Bool, quality: Double }
+let builtIn = [Preset(name: "Instagram 3:4, tallest", ratioH: 1440, outW: 1080, png: false, quality: 1), Preset(name: "Instagram 4:5", ratioH: 1350, outW: 1080, png: false, quality: 1),
+               Preset(name: "Instagram square 1:1", ratioH: 1080, outW: 1080, png: false, quality: 1), Preset(name: "Instagram landscape 1.91:1", ratioH: 566, outW: 1080, png: false, quality: 1),
+               Preset(name: "Instagram Story 9:16", ratioH: 1920, outW: 1080, png: false, quality: 1), Preset(name: "Archive 3:4, large lossless", ratioH: 1440, outW: 3240, png: true, quality: 1)]
+let shapes: [(Int, String)] = [(1440, "3:4"), (1350, "4:5"), (1080, "Square 1:1"), (566, "Landscape 1.91:1"), (1920, "Story 9:16")]
+struct ExportSheet: View {
+    @EnvironmentObject var st: Store
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    Picker("Preset", selection: Binding(get: { st.current?.name ?? "" }, set: { n in if let q = (builtIn + st.presets).first(where: { $0.name == n }) { st.apply(q) } })) {
+                        if st.current == nil { Text("Custom").tag("") }
+                        Section("Built in") { ForEach(builtIn, id: \.name) { Text($0.name).tag($0.name) } }
+                        if !st.presets.isEmpty { Section("Yours") { ForEach(st.presets, id: \.name) { Text($0.name).tag($0.name) } } }
+                    }
+                    if let c = st.current, st.presets.contains(c) { Button("Delete this preset", role: .destructive) { st.presets.removeAll { $0 == c }; st.savePresets() } }
+                }
+                Section("Options") {
+                    Picker("Shape", selection: $st.p.ratioH) { ForEach(shapes, id: \.0) { Text($0.1).tag($0.0) } }
+                    Picker("Width", selection: $st.p.outW) { Text("1080, Instagram's maximum").tag(1080); Text("2160").tag(2160); Text("3240").tag(3240) }
+                    Picker("Format", selection: $st.p.png) { Text("JPEG").tag(false); Text("PNG, lossless").tag(true) }
+                    if !st.p.png { Knob(title: "JPEG quality", v: Binding(get: { st.p.quality * 100 }, set: { st.p.quality = $0 / 100 }), range: 60...100, unit: "%") }
+                    Picker("Slides", selection: $st.onlyThis) { Text("All").tag(false); Text("Only the selected one").tag(true) }
+                    let n = st.onlyThis ? (st.index(st.sel).map { st.p.slides[$0].layout.outputs } ?? 0) : st.outputs
+                    LabeledContent("Result", value: "\(n) \(n == 1 ? "file" : "files"), \(st.p.outW) × \(st.p.ratioH * st.p.outW / 1080) pixels, sRGB")
+                    if st.p.outW > 1080 { Text("Good for keeping or printing. Instagram shrinks anything wider than 1080 itself.").font(.callout).foregroundStyle(.secondary) }
+                    if st.p.ratioH == 1920 { Text("For Stories. Instagram crops this shape in a normal post.").font(.callout).foregroundStyle(.secondary) }
+                }
+                Section("Save these options as a preset") {
+                    HStack { TextField("Name", text: $st.presetName).labelsHidden(); Button("Save") { st.addPreset() }.disabled(st.presetName.trimmingCharacters(in: .whitespaces).isEmpty) }
+                }
+            }.formStyle(.grouped)
+            HStack { Button("Cancel") { st.exporting = false }.keyboardShortcut(.cancelAction); Spacer(); Button("Export…") { st.exporting = false; DispatchQueue.main.async { st.export() } }.keyboardShortcut(.defaultAction) }.padding(16)
+        }.frame(width: 460, height: 560)
+    }
+}
