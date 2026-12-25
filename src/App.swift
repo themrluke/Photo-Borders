@@ -391,7 +391,7 @@ struct CutPanel: View {
                 HStack { Button("Reset position") { s.photos[4]?.zoom = 1; s.photos[4]?.cx = 0; s.photos[4]?.cy = 0 }
                     Button("Replace…") { if let q = st.choose(many: false)?.first { st.replace(s.id, 4, q) } } }
             } else { Button("Choose photo…") { if let q = st.choose(many: false)?.first { st.replace(s.id, 4, q) } } }
-            Knob(title: "Gap between backgrounds", v: $s.gap, range: 0...200, normal: 0)
+            Knob(title: "Gap between backgrounds", v: $s.gap, range: 0...200, normal: st.p.bg)
         }
     }
 }
@@ -414,7 +414,7 @@ struct Inspector: View {
                         let r = frames(st.p.slides[i], st.p, unit: 1)[0]
                         Knob(title: "Box width", v: $st.p.slides[i].bw, range: 100...max(101, r.width), normal: 480)
                         Knob(title: "Box height", v: $st.p.slides[i].bh, range: 100...max(101, r.height), normal: 480)
-                        Knob(title: "Gap between halves", v: $st.p.slides[i].gap, range: 0...200, normal: 0)
+                        Knob(title: "Gap between halves", v: $st.p.slides[i].gap, range: 0...200, normal: st.p.bg)
                         Button("Make box square") { st.p.slides[i].bh = min(st.p.slides[i].bw, r.height); st.p.slides[i].bw = st.p.slides[i].bh }
                     }
                     if st.p.slides[i].layout.over > 0 {

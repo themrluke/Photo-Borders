@@ -23,7 +23,7 @@ Original photos are only read, never changed.
 5. **Export.** Click **Export**, choose a preset, then pick a folder. It starts in the last one you used. The slides are saved there in a new folder, numbered in posting order.
 6. **Post.** When the export finishes, click **AirDrop all** on the same page and pick your iPhone. Then add the slides to Instagram in number order.
 
-The small arrow next to each slider puts it back to its default.
+The small arrow next to each slider puts it back to its default. For the gap between halves or cut-out backgrounds, that is the border width.
 
 Your post is saved as you work and comes back when you reopen the app. **New post** clears it, but does not touch your photos or exports.
 
