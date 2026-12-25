@@ -1,4 +1,7 @@
 # Photo-Borders
+
+<img src="icon/icon.png" width="128" alt="Photo Borders icon">
+
 App to easily edit photo style and export for instagram carousel in maximum quality.
 
 ## What it does
@@ -10,6 +13,47 @@ App to easily edit photo style and export for instagram carousel in maximum qual
 - **Export:** presets for Instagram shapes, plus your own saved presets. JPEG or PNG, sRGB.
 
 Original photos are only read, never changed.
+
+## How to use it
+
+1. **Add photos.** Drop them on the window or click **Add photos**. "Arrange automatically" gives portraits a slide each and stacks landscapes in twos; the other choices in that menu pick one layout for everything. Use HEIC, JPEG or similar files, not RAF.
+2. **Choose a layout.** Click a slide on the left, then pick its **Layout** on the right. Drag slides in the list to reorder them. Press Delete to remove one.
+3. **Position each photo.** Drag it to move it, and scroll or pinch to zoom. Double-click to reset it. A warning appears if you zoom past full resolution.
+4. **Set the border.** Change **Width** and **Colour** on the right. This applies to every slide. Turn off **Same width everywhere** to set the sides, top and bottom, and middle gap separately.
+5. **Export.** Click **Export**, choose a preset, then pick a folder. The slides are saved there in a new folder, numbered in posting order.
+6. **Post.** Click **AirDrop** to send the last export to your phone, then add the slides to Instagram in number order.
+
+Your post is saved as you work and comes back when you reopen the app. **New post** clears it, but does not touch your photos or exports.
+
+### Text
+
+Click **Add text**, type in English or Chinese, and drag it into place. Choose its font, size, colour, opacity and spacing on the right, or turn on **Vertical**.
+
+Text starts **behind the subject**; turn that off to put it in front. If the wrong thing is covering the text, change **In front of the text**:
+
+- **The subject:** a person, vehicle or object.
+- **All but the sky:** best for buildings and skylines. Lower **Sky reach** if parts of a building are treated as sky.
+
+### Cut-out on a grid
+
+Choose **Add photos > Cut-out on a grid**. Pick four background photos, then the photo with the subject. The subject is cut out automatically. Drag it to move it, and use **Size**, **Trim edge** and **Soften edge** to adjust it. For a difficult subject, use a transparent PNG made in another app instead.
+
+### Swapped centres
+
+Two halves, each with the other photo in a box in the middle. Set **Box width** and **Box height** on the right. All four crops move separately.
+
+### Export presets
+
+| Preset | Size in pixels |
+|---|---|
+| Instagram 3:4, tallest | 1080 x 1440 |
+| Instagram 4:5 | 1080 x 1350 |
+| Instagram square 1:1 | 1080 x 1080 |
+| Instagram landscape 1.91:1 | 1080 x 566 |
+| Instagram Story 9:16 | 1080 x 1920 |
+| Archive 3:4, large lossless | 3240 x 4320 PNG |
+
+To make your own, change the options, type a name and click **Save**. Every slide in a post has the same shape, so check your crops after changing it.
 
 ## Build
 
@@ -29,6 +73,7 @@ This makes `Photo Borders.app` in this folder. Move it to Applications to instal
 | `src/Cutout.swift` | Subject and sky masks |
 | `src/Text.swift` | Text, fonts and export presets |
 | `src/App.swift` | Windows, controls and autosave |
+| `icon/` | Draws the app icon (`icon/make.sh`) |
 
 The current post and saved presets are kept in `~/Library/Application Support/Photo Borders/`.
 
