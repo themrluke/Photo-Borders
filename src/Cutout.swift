@@ -9,8 +9,16 @@ final class Subject {
     init(mask: CIImage?, box: CGRect, size: CGSize, count: Int, isSky: Bool = false) { self.isSky = isSky; self.mask = mask; self.box = box; self.size = size; self.count = count }
     var standsOnEdge: Bool { box.minY <= size.height * 0.01 }   // cut off by the bottom of the photo
 }
-private var found: [String: Subject] = [:]
-private let lock = NSLock()
+/// Finished masks, newest last. Older ones go once they add up to about 300 MB.
+private enum Masks {
+    static var all: [(key: String, s: Subject)] = []
+    static let lock = NSLock()
+    static func bytes(_ s: Subject) -> Double { s.mask.map { $0.extent.width * $0.extent.height } ?? 0 }
+    static func get(_ k: String) -> Subject? { lock.lock(); defer { lock.unlock() }
+        guard let i = all.firstIndex(where: { $0.key == k }) else { return nil }; let x = all.remove(at: i); all.append(x); return x.s }
+    static func keep(_ k: String, _ s: Subject) -> Subject { lock.lock(); defer { lock.unlock() }
+        all.removeAll { $0.key == k }; all.append((k, s)); while all.count > 1, all.reduce(0, { $0 + bytes($1.s) }) > 300e6 { all.removeFirst() }; return s }
+}
 
 func openImage(_ url: URL) throws -> CIImage {
     guard let i = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else { throw Oops("Could not open \(url.lastPathComponent)") }
@@ -42,11 +50,10 @@ private func bounds(_ m: CIImage, channel: Int) -> (CGRect, Double)? {
 }
 /// `who`: 0 = everyone found, 1... = one of them. Runs on this Mac only.
 func findSubject(_ url: URL, who: Int) throws -> Subject {
-    let key = "\(url.path)|\(who)"
-    lock.lock(); let hit = found[key]; lock.unlock()
-    if let hit { return hit }
+    let key = "\(url.path)|\(saved(url)?.timeIntervalSince1970 ?? 0)|\(who)"
+    if let hit = Masks.get(key) { return hit }
     let img = try openImage(url), full = img.extent
-    func keep(_ s: Subject) -> Subject { lock.lock(); if found.count > 6 { found.removeAll() }; found[key] = s; lock.unlock(); return s }
+    func keep(_ s: Subject) -> Subject { Masks.keep(key, s) }
 
     // A PNG that was already cut out elsewhere: use its own transparency.
     if let s = CGImageSourceCreateWithURL(url as CFURL, nil), let d = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any],
@@ -125,9 +132,8 @@ func cutPreview(_ ph: Photo, _ s: Slide, _ p: Project) throws -> CutPreview {
 // ---------- Everything except the sky ----------
 /// Grows a region down from the top edge while the picture stays smooth and close to the sky's own colour. `reach` 0...1 sets how readily it spreads.
 func findNotSky(_ url: URL, reach: Double) throws -> Subject {
-    let key = "\(url.path)|sky|\(reach)"
-    lock.lock(); let hit = found[key]; lock.unlock()
-    if let hit { return hit }
+    let key = "\(url.path)|\(saved(url)?.timeIntervalSince1970 ?? 0)|sky|\(reach)"
+    if let hit = Masks.get(key) { return hit }
     let img = try openImage(url), full = img.extent, k = min(1, 900 / max(full.width, full.height))
     let w = Int(full.width * k), h = Int(full.height * k), n = w * h
     let small = img.applyingFilter("CILanczosScaleTransform", parameters: ["inputScale": k]).clampedToExtent().applyingFilter("CIGaussianBlur", parameters: ["inputRadius": 1.0])
@@ -160,7 +166,5 @@ func findNotSky(_ url: URL, reach: Double) throws -> Subject {
     big = big.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 1.5, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 1.5, y: 0, z: 0, w: 0), "inputBVector": CIVector(x: 1.5, y: 0, z: 0, w: 0),
                                                            "inputBiasVector": CIVector(x: -0.25, y: -0.25, z: -0.25, w: 0)]).applyingFilter("CIColorClamp").cropped(to: full)
     guard let cg = ci.createCGImage(big, from: full, format: .L8, colorSpace: CGColorSpace(name: CGColorSpace.linearGray)!) else { throw Oops("Mask failed") }
-    let s = Subject(mask: CIImage(cgImage: cg, options: [.colorSpace: NSNull()]), box: full, size: full.size, count: 1, isSky: true)
-    lock.lock(); if found.count > 6 { found.removeAll() }; found[key] = s; lock.unlock()
-    return s
+    return Masks.keep(key, Subject(mask: CIImage(cgImage: cg, options: [.colorSpace: NSNull()]), box: full, size: full.size, count: 1, isSky: true))
 }

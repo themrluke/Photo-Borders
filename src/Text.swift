@@ -10,7 +10,7 @@ struct Words: Codable, Identifiable, Equatable {
     var behind = true, vertical = false
     var spacing = 0.0, align = 1            // letter spacing in % of size; 0 left, 1 centre, 2 right
 }
-private let textCache: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.countLimit = 60; return c }()
+private let textCache: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.totalCostLimit = 96_000_000; return c }()
 
 /// The words as a picture at exactly the size they are needed. The preview and the export both use this.
 func wordsImage(_ w: Words, unit u: Double) -> CGImage? {
@@ -30,7 +30,7 @@ func wordsImage(_ w: Words, unit u: Double) -> CGImage? {
     a.draw(with: NSRect(x: pad, y: pad, width: b.width.rounded(.up), height: b.height.rounded(.up)), options: [.usesLineFragmentOrigin, .usesFontLeading])
     NSGraphicsContext.restoreGraphicsState()
     guard let i = c.makeImage() else { return nil }
-    textCache.setObject(i, forKey: key); return i
+    textCache.setObject(i, forKey: key, cost: i.bytesPerRow * i.height); return i
 }
 func wordsRect(_ w: Words, _ i: CGImage, canvas c: CGSize) -> CGRect {
     let s = CGSize(width: Double(i.width), height: Double(i.height))
@@ -40,7 +40,7 @@ func wordsRect(_ w: Words, _ i: CGImage, canvas c: CGSize) -> CGRect {
 func cellsBehindWords(_ s: Slide, _ p: Project) -> [Int] {
     guard s.layout != .cutout else { return [] }
     let c = canvasSize(s, p, unit: 1), r = s.texts.filter(\.behind).compactMap { w in wordsImage(w, unit: 1).map { wordsRect(w, $0, canvas: c) } }
-    return frames(s, p, unit: 1).enumerated().compactMap { i, f in i < s.photos.count && s.photos[i] != nil && r.contains { $0.intersects(f) } ? i : nil }
+    return frames(s, p, unit: 1).enumerated().compactMap { i, f in i < s.photos.count && s.photos[i] != nil && r.contains { $0.intersects(f) } ? i : nil }.sorted { a, b in s.subjectOver ? a > b : a < b }   // a subject over the boxes goes on last
 }
 /// What stands in front of the words in one photo.
 func frontSubject(_ ph: Photo, _ s: Slide) throws -> Subject {
@@ -83,12 +83,14 @@ enum Fonts {
 // ---------- In the window ----------
 struct WordsLayer: View {
     @EnvironmentObject var st: Store
-    let slide: Slide, behind: Bool, canvas: CGSize, u: Double
+    let slide: Slide, behind: Bool, live: Bool, canvas: CGSize, u: Double
     var body: some View {
-        // drawn at double size so it stays crisp on a Retina screen
+        // the open slide is drawn with as many pixels as a Retina screen shows, and no more
+        let sharp = u <= 0.5 ? 1 : u <= 0.75 ? 1.5 : 2.0
         ForEach(slide.texts.filter { $0.behind == behind }) { w in
             if let i = wordsImage(w, unit: 1) { let r = wordsRect(w, i, canvas: CGSize(width: canvas.width / u, height: canvas.height / u))
-                Image(decorative: i, scale: 1).resizable().interpolation(.high).frame(width: r.width * u, height: r.height * u).position(x: r.midX * u, y: r.midY * u) }
+                let n = live ? sharp : 1, j = n > 1 ? wordsImage(w, unit: n) ?? i : i, k = j === i ? u : u / n
+                Image(decorative: j, scale: 1).resizable().interpolation(.high).frame(width: Double(j.width) * k, height: Double(j.height) * k).position(x: r.midX * u, y: r.midY * u) }
         }.allowsHitTesting(false)
     }
 }
@@ -125,8 +127,8 @@ struct FrontLayer: View {
                         .position(x: (pl.rect.minX - f.minX) * u + c.box.midX * k, y: (pl.rect.minY - f.minY) * u + c.box.midY * k) }
             }
             .frame(width: f.width * u, height: f.height * u).clipped()
-            .mask { if slide.layout.boxed && i < 2 { let b = fr[i + 2]   // the box in the middle stays on top
-                Path { q in q.addRect(CGRect(x: 0, y: 0, width: f.width * u, height: f.height * u)); q.addRect(CGRect(x: (b.minX - f.minX) * u, y: (b.minY - f.minY) * u, width: b.width * u, height: b.height * u)) }.fill(style: FillStyle(eoFill: true)) } else { Rectangle() } }
+            .mask { let on = boxesOn(i, slide, fr); if !on.isEmpty {   // boxes stay on top
+                Path { q in q.addRect(CGRect(x: 0, y: 0, width: f.width * u, height: f.height * u)); for b in on { q.addRect(CGRect(x: (b.minX - f.minX) * u, y: (b.minY - f.minY) * u, width: b.width * u, height: b.height * u)) } }.fill(style: FillStyle(eoFill: true)) } else { Rectangle() } }
             .position(x: f.midX * u, y: f.midY * u).allowsHitTesting(false)
             .onAppear { st.needFront(ph, slide, pl.scale) }
             .onChange(of: key + Store.frontStyle(ph, slide)) { _, _ in st.needFront(ph, slide, pl.scale) }
@@ -140,12 +142,13 @@ struct WordsPanel: View {
     var body: some View {
         Section("Text") {
             Button("Add text") { var w = Words(); if let l = s.texts.last { w = l; w.id = UUID(); w.y = min(0.8, l.y + 0.3) }; s.texts.append(w) }
-            if s.texts.contains(where: \.behind) && s.layout != .cutout {
-                Picker("In front of the text", selection: $s.frontMode) { Text("Automatic").tag("auto"); Text("The subject").tag("subject"); Text("All but the sky").tag("sky") }
-                ForEach(cellsBehindWords(s, st.p), id: \.self) { i in if let ph = s.photos[i] { let k = Store.frontKey(ph, s)
+            if s.subjectOver || s.texts.contains(where: \.behind) && s.layout != .cutout {
+                let cells = Array(Set(cellsBehindWords(s, st.p) + (s.subjectOver ? [0] : []))).sorted()
+                Picker(s.subjectOver ? "Stands in front" : "In front of the text", selection: $s.frontMode) { if !s.subjectOver { Text("Automatic").tag("auto") }; Text("The subject").tag("subject"); Text("All but the sky").tag("sky") }
+                ForEach(cells, id: \.self) { i in if let ph = s.photos[i] { let k = Store.frontKey(ph, s)
                     if let e = st.frontErrors[k] { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                     else if st.fronts[k] == nil { Text("Finding the subject…").foregroundStyle(.secondary) } } }
-                if s.frontMode == "sky" || cellsBehindWords(s, st.p).contains(where: { i in s.photos[i].flatMap { st.fronts[Store.frontKey($0, s)]?.usedSky } ?? false }) {
+                if s.frontMode == "sky" || cells.contains(where: { i in s.photos[i].flatMap { st.fronts[Store.frontKey($0, s)]?.usedSky } ?? false }) {
                     Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = ($0 / 5).rounded() * 5 / 100 }), range: 0...100, unit: "%", normal: 40) }
                 Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0)
             }
@@ -185,6 +188,27 @@ struct ExportSheet: View {
     @EnvironmentObject var st: Store
     var body: some View {
         VStack(spacing: 0) {
+            if let b = st.busy { Spacer(); ProgressView(); Text(b).padding(.top, 10); Spacer() }
+            else if st.made.isEmpty { options } else { finished }
+            if let q = st.problem { Label(q, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.top, 8) }
+            HStack {
+                if st.made.isEmpty { Button("Cancel") { st.exporting = false }.keyboardShortcut(.cancelAction); Spacer(); Button("Export…") { DispatchQueue.main.async { st.export() } }.keyboardShortcut(.defaultAction) }
+                else { Button("Change options") { st.made = []; st.problem = nil }; Spacer(); Button("Done") { st.exporting = false }.keyboardShortcut(.cancelAction) }
+            }.padding(16).disabled(st.busy != nil)
+        }.frame(width: 460, height: 560).interactiveDismissDisabled(st.busy != nil)
+    }
+    var finished: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(.green)
+            Text("\(st.made.count) \(st.made.count == 1 ? "picture" : "pictures") exported").font(.title2)
+            Text("Saved in “\(st.made[0].deletingLastPathComponent().lastPathComponent)”").foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button { st.airdrop() } label: { Label(st.made.count == 1 ? "AirDrop it" : "AirDrop all \(st.made.count)", systemImage: "square.and.arrow.up").frame(minWidth: 170) }.controlSize(.large).keyboardShortcut(.defaultAction)
+            Button { NSWorkspace.shared.activateFileViewerSelecting(st.made) } label: { Text("Show in Finder").frame(minWidth: 170) }.controlSize(.large)
+            Spacer()
+        }.padding(.horizontal, 24)
+    }
+    var options: some View {
             Form {
                 Section {
                     Picker("Preset", selection: Binding(get: { st.current?.name ?? "" }, set: { n in if let q = (builtIn + st.presets).first(where: { $0.name == n }) { st.apply(q) } })) {
@@ -209,7 +233,5 @@ struct ExportSheet: View {
                     HStack { TextField("Name", text: $st.presetName).labelsHidden(); Button("Save") { st.addPreset() }.disabled(st.presetName.trimmingCharacters(in: .whitespaces).isEmpty) }
                 }
             }.formStyle(.grouped)
-            HStack { Button("Cancel") { st.exporting = false }.keyboardShortcut(.cancelAction); Spacer(); Button("Export…") { st.exporting = false; DispatchQueue.main.async { st.export() } }.keyboardShortcut(.defaultAction) }.padding(16)
-        }.frame(width: 460, height: 560)
     }
 }

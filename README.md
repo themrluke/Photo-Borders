@@ -6,7 +6,7 @@ App to easily edit photo style and export for instagram carousel in maximum qual
 
 ## What it does
 
-- **Layouts:** one photo, two stacked, one photo across two swipeable slides, swapped centres, boxes with four photos, or a cut-out subject over a four-photo grid.
+- **Layouts:** one photo, two stacked, one photo across two swipeable slides, swapped centres, boxes with four photos, two or three boxes on a background photo, or a cut-out subject over a four-photo grid.
 - **Borders:** adjustable width and colour. Cropping and zooming never change the border.
 - **Text:** English or Chinese, any installed font, in front of or behind the subject.
 - **Automatic masks:** made on the Mac with Apple's Vision framework. Photos are not uploaded anywhere.
@@ -20,8 +20,8 @@ Original photos are only read, never changed.
 2. **Choose a layout.** Click a slide on the left, then pick its **Layout** on the right. Drag slides in the list to reorder them. Press Delete to remove one.
 3. **Position each photo.** Drag it to move it, and scroll or pinch to zoom. Double-click to reset it. A warning appears if you zoom past full resolution.
 4. **Set the border.** Change **Width** and **Colour** on the right. This applies to every slide. Turn off **Same width everywhere** to set the sides, top and bottom, and middle gap separately.
-5. **Export.** Click **Export**, choose a preset, then pick a folder. The slides are saved there in a new folder, numbered in posting order.
-6. **Post.** Click **AirDrop all**. It prepares every slide with your current export options and opens AirDrop with the full set, so you do not need to export first. Pick your iPhone, then add the slides to Instagram in number order.
+5. **Export.** Click **Export**, choose a preset, then pick a folder. It starts in the last one you used. The slides are saved there in a new folder, numbered in posting order.
+6. **Post.** When the export finishes, click **AirDrop all** on the same page and pick your iPhone. Then add the slides to Instagram in number order.
 
 The small arrow next to each slider puts it back to its default.
 
@@ -49,6 +49,10 @@ Two halves, each with the other photo in a box in the middle. Set **Box width** 
 ### Boxes, four photos
 
 Like swapped centres, but with four different photos: A with B in its box on top, and C with D in its box below. Choose **Add photos > Boxes, in fours** and pick them in filename order A, B, C, D, or change a slide's **Layout** and drop a photo into each space.
+
+### Two or three boxes on a photo
+
+One background photo with equal boxes stacked on top of it. Choose **Add photos > Three boxes on a photo** (or two), pick the background, then the photos for the boxes. Set **Box width**, **Box height** and **Gap between boxes** on the right. Turn on **Background subject in front of boxes** to let a person in the background overlap them. For a background that fills the slide, set the border width to 0.
 
 ### Export presets
 

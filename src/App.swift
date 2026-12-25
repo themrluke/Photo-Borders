@@ -9,6 +9,8 @@ final class Store: ObservableObject {
     @Published var p = Project() { didSet { if p != oldValue { scheduleSave() } } }
     @Published var sel: UUID?
     @Published var previews: [String: NSImage] = [:]
+    @Published var thumbs: [String: NSImage] = [:]
+    private var recent: [String] = []
     @Published var failed: Set<String> = []
     @Published var busy: String?
     @Published var message: String?
@@ -20,9 +22,14 @@ final class Store: ObservableObject {
     static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Photo Borders/last.json")
 
     init(open: URL? = nil) {
-        if let d = try? Data(contentsOf: open ?? Self.file), let q = try? JSONDecoder().decode(Project.self, from: d) { p = q; sel = q.slides.first?.id }
+        if let d = try? Data(contentsOf: open ?? Self.file) {
+            if let q = try? JSONDecoder().decode(Project.self, from: d) { p = q; sel = q.slides.first?.id }
+            else if open == nil {    // never write over a post that couldn't be read
+                try? d.write(to: Self.file.deletingLastPathComponent().appendingPathComponent("unreadable post \(Int(Date().timeIntervalSince1970)).json"))
+                message = "Your last post could not be read, so this one starts empty. A copy was kept next to the app's saved data." }
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
-            guard let self, let (s, cells) = self.hover, let c = cells.max(), let i = self.index(s) else { return e }
+            guard let self, !self.exporting, !self.asking, let (s, cells) = self.hover, let c = cells.max(), let i = self.index(s) else { return e }
             if c >= 10 { guard self.p.slides[i].texts.indices.contains(c - 10) else { return e }
                 let z = self.p.slides[i].texts[c - 10].size * exp(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.004 : 0.05)); self.p.slides[i].texts[c - 10].size = min(900, max(20, z)); return nil }
             guard self.p.slides[i].photos.indices.contains(c), self.p.slides[i].photos[c] != nil else { return e }
@@ -30,32 +37,65 @@ final class Store: ObservableObject {
             self.p.slides[i].photos[c]!.zoom = self.p.slides[i].layout == .cutout && c == 4 ? min(4, max(0.2, z)) : min(6, max(1, z)); return nil
         }
     }
+    /// The photo as it was when this drag began. A drag that was cut short must not affect the next photo.
+    func start(_ now: Photo?) -> Photo? { from?.id == now?.id ? from ?? now : now }
     func index(_ id: UUID?) -> Int? { p.slides.firstIndex { $0.id == id } }
     var outputs: Int { p.slides.reduce(0) { $0 + $1.layout.outputs } }
-    func scheduleSave() { timer?.invalidate(); timer = .scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in self?.save() } }
+    func scheduleSave() { timer?.invalidate(); timer = .scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in self?.tidy(); self?.save() } }
     func save() {
         guard snap == nil else { return }
         try? FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(p).write(to: Self.file, options: .atomic)
     }
-    func need(_ path: String) {
-        guard previews[path] == nil, !failed.contains(path), loading.insert(path).inserted else { return }
-        queue.addOperation { let g = previewImage(URL(fileURLWithPath: path)); DispatchQueue.main.async {
-            self.loading.remove(path)
-            if let g { self.previews[path] = NSImage(cgImage: g, size: .init(width: g.width, height: g.height)) } else { self.failed.insert(path) } } }
+    /// Every photo has a small picture for the slide list. Large ones are kept only for the photos used most recently.
+    func need(_ path: String, large: Bool) {
+        if large { recent.removeAll { $0 == path }; recent.append(path) }
+        guard previews[path] == nil, large || thumbs[path] == nil, !failed.contains(path), loading.insert(path).inserted else { return }
+        queue.addOperation { let g = previewImage(URL(fileURLWithPath: path)), t = g.flatMap { shrink($0, to: 640) }, d = saved(URL(fileURLWithPath: path)); DispatchQueue.main.async {
+            self.loading.remove(path); self.dates[path] = d
+            guard let g, let t else { self.failed.insert(path); return }
+            self.thumbs[path] = NSImage(cgImage: t, size: .init(width: t.width, height: t.height))
+            if self.recent.contains(path) { self.previews[path] = NSImage(cgImage: g, size: .init(width: g.width, height: g.height)); self.trim() } } }
     }
-    func retry() { let f = failed; failed = []; f.forEach(need) }
+    private var dates: [String: Date] = [:]
+    /// Run when you come back to the app: photos that were saved again elsewhere are loaded again.
+    func checkFiles() {
+        let used = Set(p.slides.flatMap { $0.photos.compactMap { $0?.path } })
+        queue.addOperation { let now = used.reduce(into: [String: Date]()) { $0[$1] = saved(URL(fileURLWithPath: $1)) }; DispatchQueue.main.async {
+            for (path, d) in now { if let old = self.dates[path], old != d { self.dates[path] = d; self.reload(path) } } } }
+    }
+    private func reload(_ path: String) {
+        queue.addOperation { guard let new = loadPhoto(URL(fileURLWithPath: path)) else { return }; DispatchQueue.main.async {
+            for i in self.p.slides.indices { for c in self.p.slides[i].photos.indices where self.p.slides[i].photos[c]?.path == path { self.p.slides[i].photos[c]!.w = new.w; self.p.slides[i].photos[c]!.h = new.h } }
+            self.thumbs[path] = nil; self.previews[path] = nil; self.need(path, large: self.recent.contains(path))
+            for (k, w) in self.frontWanted where w.1.path == path { self.settle(k, now: false) { self.runFront(k) } }
+            for s in self.p.slides where s.photos.count > 4 { if let ph = s.photos[4], ph.path == path { self.cutWanted[Self.cutKey(ph, s)] = nil; self.needCut(ph, s) } } } }
+    }
+    private func trim() {
+        let now = Set(index(sel).map { p.slides[$0].photos.compactMap { $0?.path } } ?? [])
+        while recent.count > max(8, now.count), let k = recent.firstIndex(where: { !now.contains($0) }) { previews[recent.remove(at: k)] = nil }
+    }
+    /// Lets go of pictures for photos that are no longer in the post.
+    private func tidy() {
+        let used = Set(p.slides.flatMap { $0.photos.compactMap { $0?.path } }), ids = Set(p.slides.map { $0.id.uuidString })
+        func gone(_ key: String) -> Bool { !ids.contains(String(key.prefix(36))) }
+        recent.removeAll { !used.contains($0) }
+        if thumbs.keys.contains(where: { !used.contains($0) }) { thumbs = thumbs.filter { used.contains($0.key) }; previews = previews.filter { used.contains($0.key) } }
+        if cuts.keys.contains(where: gone) { cuts = cuts.filter { !gone($0.key) }; cutWanted = cutWanted.filter { !gone($0.key) } }
+        if fronts.keys.contains(where: gone) { fronts = fronts.filter { !gone($0.key) }; frontWanted = frontWanted.filter { !gone($0.key) } }
+    }
+    func retry() { let f = failed; failed = []; f.forEach { need($0, large: true) } }
     // Cut-outs, worked out in the background one at a time
     @Published var cuts: [String: CutPreview] = [:]
     @Published var cutErrors: [String: String] = [:]
     private var cutWanted: [String: String] = [:], cutBusy: Set<String> = []
     private let cutQueue: OperationQueue = { let q = OperationQueue(); q.maxConcurrentOperationCount = 1; q.qualityOfService = .userInitiated; return q }()
     static func cutKey(_ ph: Photo, _ s: Slide) -> String { "\(s.id)|\(ph.path)|\(s.whom)" }
-    static func cutStyle(_ ph: Photo, _ s: Slide) -> String { s.trimStep == 0 && s.softStep == 0 ? "plain" : "\(s.trimStep)|\(s.softStep)|\((ph.zoom * 10).rounded())" }
+    static func cutStyle(_ ph: Photo, _ s: Slide) -> String { s.trimStep == 0 && s.softStep == 0 ? "plain" : "\(s.trimStep)|\(s.softStep)|\((log2(ph.zoom) * 2).rounded())" }
     func needCut(_ ph: Photo, _ s: Slide) {
         let key = Self.cutKey(ph, s), style = Self.cutStyle(ph, s)
         guard cutWanted[key] != style else { return }
-        cutWanted[key] = style; runCut(ph, s, key, style)
+        cutWanted[key] = style; settle(key, now: cuts[key] == nil) { self.runCut(ph, s, key, style) }
     }
     private func runCut(_ ph: Photo, _ s: Slide, _ key: String, _ style: String) {
         guard cutBusy.insert(key).inserted else { return }
@@ -66,7 +106,15 @@ final class Store: ObservableObject {
             case .failure(let e): self.cutErrors[key] = e.localizedDescription }
             // settings moved on while this was running
             if self.cutWanted[key] != style, let i = self.index(s.id), self.p.slides[i].photos.count > 4, let now = self.p.slides[i].photos[4], Self.cutKey(now, self.p.slides[i]) == key {
-                let t = Self.cutStyle(now, self.p.slides[i]); self.cutWanted[key] = t; self.runCut(now, self.p.slides[i], key, t) } } }
+                let t = Self.cutStyle(now, self.p.slides[i]); self.cutWanted[key] = t; let s = self.p.slides[i]; self.settle(key, now: false) { self.runCut(now, s, key, t) } } } }
+    }
+    /// Masks are heavy work. Once there is one to show, a new one waits until you stop moving.
+    private var waiting: [String: DispatchWorkItem] = [:]
+    private func settle(_ key: String, now: Bool, _ f: @escaping () -> Void) {
+        waiting.removeValue(forKey: key)?.cancel()
+        if now { f(); return }
+        let w = DispatchWorkItem { [weak self] in self?.waiting[key] = nil; f() }
+        waiting[key] = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
     }
     func clearCuts() { cuts = [:]; cutErrors = [:]; cutWanted = [:]; fronts = [:]; frontErrors = [:]; frontWanted = [:] }
     // What stands in front of text, per photo. The newest settings win.
@@ -74,11 +122,11 @@ final class Store: ObservableObject {
     @Published var frontErrors: [String: String] = [:]
     private var frontWanted: [String: (String, Photo, Slide, Double)] = [:], frontBusy: Set<String> = []
     static func frontKey(_ ph: Photo, _ s: Slide) -> String { "\(s.id)|\(ph.id)|\(ph.path)|\(s.frontMode)|\(s.skyReach)" }
-    static func frontStyle(_ ph: Photo, _ s: Slide) -> String { s.trimStep == 0 && s.softStep == 0 ? "plain" : "\(s.trimStep)|\(s.softStep)|\((ph.zoom * 5).rounded())" }
+    static func frontStyle(_ ph: Photo, _ s: Slide) -> String { s.trimStep == 0 && s.softStep == 0 ? "plain" : "\(s.trimStep)|\(s.softStep)|\((log2(ph.zoom) * 2).rounded())" }
     func needFront(_ ph: Photo, _ s: Slide, _ k: Double) {
         let key = Self.frontKey(ph, s), style = Self.frontStyle(ph, s)
         guard frontWanted[key]?.0 != style else { return }
-        frontWanted[key] = (style, ph, s, k); runFront(key)
+        frontWanted[key] = (style, ph, s, k); settle(key, now: fronts[key] == nil) { self.runFront(key) }
     }
     private func runFront(_ key: String) {
         guard let (style, ph, s, k) = frontWanted[key], frontBusy.insert(key).inserted else { return }
@@ -86,7 +134,7 @@ final class Store: ObservableObject {
             self.frontBusy.remove(key)
             switch r { case .success(let c): self.fronts[key] = c; self.frontErrors[key] = nil
             case .failure(let e): self.frontErrors[key] = e.localizedDescription }
-            if let w = self.frontWanted[key], w.0 != style { self.runFront(key) } } }
+            if let w = self.frontWanted[key], w.0 != style { self.settle(key, now: false) { self.runFront(key) } } } }
     }
     var fromWords: Words?
     // Export presets
@@ -116,13 +164,20 @@ final class Store: ObservableObject {
         queue.addOperation { var ph: [Photo?] = u.map(loadPhoto); while ph.count < 4 { ph.append(nil) }; ph.append(who.flatMap(loadPhoto)); DispatchQueue.main.async {
             self.busy = nil; let s = Slide(layout: .cutout, photos: ph); self.p.slides.append(s); self.sel = s.id } }
     }
+    func pickOver(_ l: Layout) {
+        guard let back = choose(many: false, "Pick the background photo")?.first, let b = choose(many: true, "Now pick the \(l.over) photos for the boxes. They go in from top to bottom in filename order.") else { return }
+        let u = [back] + Self.images(b).prefix(l.over); if b.count > l.over { message = "This layout holds \(l.over) boxes, so only the first \(l.over) photos were used." }
+        busy = "Opening photos…"
+        queue.addOperation { let ph = u.map(loadPhoto); DispatchQueue.main.async {
+            self.busy = nil; let s = Slide(layout: l, photos: (0..<l.holds).map { $0 < ph.count ? ph[$0] : nil }); self.p.slides.append(s); self.sel = s.id } }
+    }
     static func images(_ urls: [URL]) -> [URL] { urls.filter { UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true || $0.pathExtension.lowercased() == "hif" }
         .filter { $0.pathExtension.lowercased() != "raf" }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } }
     func add(_ urls: [URL], as l: Layout?) {
         let u = Self.images(urls); guard !u.isEmpty else { message = "Those files aren't photos I can use. Pick the HEIC exports, not the RAF files."; return }
         busy = "Opening photos…"
         queue.addOperation { let ph = u.compactMap(loadPhoto); DispatchQueue.main.async {
-            self.busy = nil; let s = arrange(ph, as: l); ph.forEach { self.failed.remove($0.path) }; self.p.slides += s; ph.forEach { self.need($0.path) }; self.sel = s.first?.id ?? self.sel
+            self.busy = nil; let s = arrange(ph, as: l); ph.forEach { self.failed.remove($0.path) }; self.p.slides += s; self.sel = s.first?.id ?? self.sel
             if ph.count < u.count { self.message = "\(u.count - ph.count) photo(s) could not be opened." } } }
     }
     func pick(_ l: Layout?) { if let u = choose(many: true) { add(u, as: l) } }
@@ -137,10 +192,16 @@ final class Store: ObservableObject {
             guard let ph, let i = self.index(slide), self.p.slides[i].photos.indices.contains(cell) else { self.message = "That photo could not be opened."; return }
             self.failed.remove(ph.path); self.p.slides[i].photos[cell] = ph
             if self.p.slides[i].layout == .swap { self.p.slides[i].photos[partner[cell]] = Photo(path: ph.path, w: ph.w, h: ph.h) }
-            self.need(ph.path); self.sel = slide } }
+            self.sel = slide } }
     }
     func setLayout(_ i: Int, _ l: Layout) {
         var s = p.slides[i]; guard s.layout != l else { return }
+        if s.layout.over > 0 && l.over > 0 {    // the background and the boxes keep their places
+            let extra = s.photos.dropFirst(l.holds).compactMap { $0 }
+            s.photos = (0..<l.holds).map { $0 < s.photos.count ? s.photos[$0] : nil }; s.layout = l; s.boxH = nil
+            p.slides[i] = s; p.slides.insert(contentsOf: arrange(extra, as: nil), at: i + 1); return
+        }
+        if s.layout.over > 0 || l.over > 0 { s.boxW = nil; s.boxH = nil; s.split = nil }      // their boxes are a different shape
         // every photo stays in the post: what the new layout can't hold gets its own slides after this one
         if s.layout == .swap && l == .boxes { s.photos = [s.photos[0], nil, s.photos[2], nil]; s.layout = l; p.slides[i] = s; return }   // the top half stays as it is
         var pool = s.layout == .swap ? Array(s.photos.prefix(2)) : s.layout == .boxes ? boxCells(s.photos) : s.photos
@@ -154,39 +215,37 @@ final class Store: ObservableObject {
         if l == .cutout { s.photos.append(nil) }
         p.slides[i] = s
     }
-    private func ready(_ q: Project) -> Bool {
-        if q.slides.contains(where: { $0.photos.contains { $0 == nil } }) { message = "One slide has an empty space. Drop a photo into it or change its layout first."; return false }
-        return true
-    }
-    private func make(_ q: Project, in dir: URL, then done: @escaping ([URL]) -> Void) {
-        busy = "Exporting…"
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = Result { () throws -> [URL] in try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                return try exportAll(q, to: dir) { n in DispatchQueue.main.async { self.busy = "Exporting \(n + 1) of \(q.slides.count)…" } } }
-            DispatchQueue.main.async { self.busy = nil
-                switch r { case .success(let u): done(u); case .failure(let e): self.message = e.localizedDescription } }
-        }
-    }
-    private func stamp() -> String { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH.mm.ss"; return "Instagram " + f.string(from: Date()) }
+    // The export page: options, then progress, then the finished pictures
+    @Published var made: [URL] = []
+    @Published var problem: String?
+    private let courier = Courier()
+    func openExport() { made = []; problem = nil; onlyThis = false; exporting = true }
+    private(set) var working = false, whenDone: (() -> Void)?
+    func quitWhenDone(_ f: @escaping () -> Void) { whenDone = f }
     func export() {
+        problem = nil
         var q = p; if onlyThis, let i = index(sel) { q.slides = [p.slides[i]] }
-        guard ready(q) else { return }
+        if q.slides.contains(where: { $0.photos.contains { $0 == nil } }) { problem = "One slide has an empty space. Drop a photo into it or change its layout first."; return }
         let o = NSOpenPanel(); o.canChooseDirectories = true; o.canChooseFiles = false; o.canCreateDirectories = true; o.prompt = "Export here"
         o.message = "A new folder of numbered slides will be made inside the folder you pick."
-        o.directoryURL = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
+        let last = UserDefaults.standard.string(forKey: "exportFolder").map { URL(fileURLWithPath: $0) }
+        o.directoryURL = last.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
         guard o.runModal() == .OK, let root = o.url else { return }
-        make(q, in: root.appendingPathComponent(stamp())) { NSWorkspace.shared.activateFileViewerSelecting($0) }
+        UserDefaults.standard.set(root.path, forKey: "exportFolder")
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        export(q, to: root.appendingPathComponent("Instagram " + f.string(from: Date())))
     }
-    /// Exports every slide with the current export options to a temporary folder, then opens AirDrop with all of them.
-    private let courier = Courier()
-    static let outbox = FileManager.default.temporaryDirectory.appendingPathComponent("Photo Borders AirDrop")
-    func airdrop() {
-        guard ready(p) else { return }
-        make(p, in: Self.outbox.appendingPathComponent(stamp())) { files in
-            self.courier.failed = { self.message = $0 }
-            self.courier.send(files)
+    func export(_ q: Project, to dir: URL) {
+        busy = "Exporting…"; working = true
+        let awake = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Exporting slides")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Result { () throws -> [URL] in try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                return try exportAll(q, to: dir) { n in DispatchQueue.main.async { self.busy = "Exporting \(n + 1) of \(q.slides.count)…" } } }
+            DispatchQueue.main.async { self.busy = nil; self.working = false; ProcessInfo.processInfo.endActivity(awake); defer { self.whenDone?() }
+                switch r { case .success(let u): self.made = u; case .failure(let e): self.problem = e.localizedDescription } }
         }
     }
+    func airdrop() { problem = nil; courier.failed = { [weak self] in self?.problem = $0 }; courier.send(made) }
 }
 /// Holds on to the AirDrop window's service until it is finished, and reports problems.
 final class Courier: NSObject, NSSharingServiceDelegate {
@@ -213,25 +272,25 @@ struct Cell: View {
             if let ph = slide.photos[i] {
                 let r = placement(ph, f).rect
                 Group {
-                    if let n = st.previews[ph.path] { Image(nsImage: n).resizable().interpolation(.high) }
+                    if let n = (live ? st.previews[ph.path] : nil) ?? st.thumbs[ph.path] { Image(nsImage: n).resizable().interpolation(.high) }
                     else { Rectangle().fill(.gray.opacity(0.3)).overlay { if live { if st.failed.contains(ph.path) { VStack(spacing: 8) { Text("Can't open \(ph.name)").bold(); Text("It may have moved, or macOS may need your permission for its folder. Allow access if asked, or drop the photo here again.").multilineTextAlignment(.center).frame(maxWidth: 300); Button("Try again") { st.retry() } }.foregroundStyle(.black) } else { ProgressView() } } } }
                 }
                 .frame(width: r.width, height: r.height).offset(x: r.midX - f.midX, y: r.midY - f.midY)
-                .onAppear { st.need(ph.path) }.onChange(of: ph.path) { _, n in st.need(n) }
-            } else { Rectangle().fill(slide.layout.boxed && i > 1 ? Color(white: 0.78) : Color(white: 0.88)).overlay(alignment: slide.layout.boxed && i < 2 ? .top : .center) { if live { Text("Drop a photo here, or click").foregroundStyle(Color(white: 0.35)).multilineTextAlignment(.center).padding(6) } } }
+                .onAppear { st.need(ph.path, large: live) }.onChange(of: ph.path) { _, n in st.need(n, large: live) }
+            } else { Rectangle().fill(slide.layout.boxed && i > 1 || slide.layout.over > 0 && i > 0 ? Color(white: 0.78) : Color(white: 0.88)).overlay(alignment: slide.layout.boxed && i < 2 || slide.layout.over > 0 && i == 0 ? .top : .center) { if live { Text("Drop a photo here, or click").foregroundStyle(Color(white: 0.35)).multilineTextAlignment(.center).padding(6) } } }
         }
         .frame(width: f.width, height: f.height).clipped().contentShape(Rectangle())
         .onHover { h in if live { if st.hover?.0 != slide.id { if h { st.hover = (slide.id, [i]) } } else if h { st.hover?.1.insert(i) } else { st.hover?.1.remove(i) } } }
         .onTapGesture(count: 2) { edit { $0.zoom = 1; $0.cx = 0; $0.cy = 0 } }
         .onTapGesture { if live, slide.photos[i] == nil, let u = st.choose(many: false)?.first { st.replace(slide.id, i, u) } }
         .gesture(DragGesture(minimumDistance: 2).onChanged { g in
-            guard let a = st.from ?? slide.photos[i] else { return }; st.from = a
+            guard let a = st.start(slide.photos[i]) else { return }; st.from = a
             let r = placement(a, f).rect, sx = (r.width - f.width) / 2, sy = (r.height - f.height) / 2
             edit { $0.cx = sx > 0.5 ? min(1, max(-1, a.cx - g.translation.width / sx)) : 0
                    $0.cy = sy > 0.5 ? min(1, max(-1, a.cy - g.translation.height / sy)) : 0 }
         }.onEnded { _ in st.from = nil }, including: live ? .all : .none)
         .simultaneousGesture(MagnifyGesture().onChanged { g in
-            guard let a = st.from ?? slide.photos[i] else { return }; st.from = a; edit { $0.zoom = min(6, max(1, a.zoom * g.magnification)) }
+            guard let a = st.start(slide.photos[i]) else { return }; st.from = a; edit { $0.zoom = min(6, max(1, a.zoom * g.magnification)) }
         }.onEnded { _ in st.from = nil }, including: live ? .all : .none)
         .dropDestination(for: URL.self) { u, _ in guard live, let x = u.first else { return false }; st.replace(slide.id, i, x); return true }
         .position(x: f.midX, y: f.midY)
@@ -256,11 +315,11 @@ struct Cut: View {
                             .onHover { h in if live { if st.hover?.0 != slide.id { if h { st.hover = (slide.id, [4]) } } else if h { st.hover?.1.insert(4) } else { st.hover?.1.remove(4) } } }
                             .onTapGesture(count: 2) { edit { $0.zoom = 1; $0.cx = 0; $0.cy = 0 } }
                             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global).onChanged { g in
-                                guard let b = st.from ?? slide.photos[4] else { return }; st.from = b
+                                guard let b = st.start(slide.photos[4]) else { return }; st.from = b
                                 edit { $0.cx = min(1.5, max(-1.5, b.cx + g.translation.width / (f.width * u / 2))); $0.cy = min(2, max(-2, b.cy + g.translation.height / (f.height * u / 2))) }
                             }.onEnded { _ in st.from = nil }, including: live ? .all : .none)
                             .simultaneousGesture(MagnifyGesture().onChanged { g in
-                                guard let b = st.from ?? slide.photos[4] else { return }; st.from = b; edit { $0.zoom = min(4, max(0.2, b.zoom * g.magnification)) }
+                                guard let b = st.start(slide.photos[4]) else { return }; st.from = b; edit { $0.zoom = min(4, max(0.2, b.zoom * g.magnification)) }
                             }.onEnded { _ in st.from = nil }, including: live ? .all : .none)
                             .dropDestination(for: URL.self) { q, _ in guard live, let x = q.first else { return false }; st.replace(slide.id, 4, x); return true }
                             .position(x: r.midX, y: r.midY)
@@ -292,10 +351,11 @@ struct SlideView: View {
                     let r = full[i]
                     Cell(slide: slide, i: i, f: CGRect(x: r.minX * u, y: r.minY * u, width: r.width * u, height: r.height * u), live: live)
                 }
-                WordsLayer(slide: slide, behind: true, canvas: c, u: u)
+                if slide.subjectOver { FrontLayer(slide: slide, i: 0, u: u) }
+                WordsLayer(slide: slide, behind: true, live: live, canvas: c, u: u)
                 ForEach(cellsBehindWords(slide, st.p), id: \.self) { i in FrontLayer(slide: slide, i: i, u: u) }
                 if slide.layout == .cutout { Cut(slide: slide, f: inner(slide, st.p, unit: 1), u: u, canvas: c, live: live) }
-                WordsLayer(slide: slide, behind: false, canvas: c, u: u)
+                WordsLayer(slide: slide, behind: false, live: live, canvas: c, u: u)
                 if live && !slide.texts.isEmpty { WordsHandles(slide: slide, canvas: c, u: u) }
                 if live && slide.layout == .swipe {
                     Path { q in q.move(to: .init(x: c.width / 2, y: 0)); q.addLine(to: .init(x: c.width / 2, y: c.height)) }
@@ -349,7 +409,7 @@ struct Inspector: View {
             if let i = st.index(st.sel) {
                 Section("This slide") {
                     Picker("Layout", selection: Binding(get: { st.p.slides[i].layout }, set: { st.setLayout(i, $0) })) { ForEach(Layout.allCases, id: \.self) { Text($0.title).tag($0) } }
-                    if ![.swap, .boxes, .cutout].contains(st.p.slides[i].layout) { Toggle("Show whole photo, no crop", isOn: $st.p.slides[i].whole) }
+                    if ![.swap, .boxes, .over2, .over3, .cutout].contains(st.p.slides[i].layout) { Toggle("Show whole photo, no crop", isOn: $st.p.slides[i].whole) }
                     if st.p.slides[i].layout.boxed {
                         let r = frames(st.p.slides[i], st.p, unit: 1)[0]
                         Knob(title: "Box width", v: $st.p.slides[i].bw, range: 100...max(101, r.width), normal: 480)
@@ -357,13 +417,23 @@ struct Inspector: View {
                         Knob(title: "Gap between halves", v: $st.p.slides[i].gap, range: 0...200, normal: 0)
                         Button("Make box square") { st.p.slides[i].bh = min(st.p.slides[i].bw, r.height); st.p.slides[i].bw = st.p.slides[i].bh }
                     }
+                    if st.p.slides[i].layout.over > 0 {
+                        let s = st.p.slides[i], n = Double(s.layout.over), r = frames(s, st.p, unit: 1)[0], b = overBox(s, r, unit: 1), d = s.layout.box
+                        let tall = max(101, ((r.height - (n - 1) * b.gap) / n).rounded(.down)), wide = max(101, r.width), apart = max(1, min(200, ((r.height - n * 60) / (n - 1)).rounded(.down)))
+                        Knob(title: "Box width", v: Binding(get: { min(s.bw, wide) }, set: { st.p.slides[i].bw = $0 }), range: 100...wide, normal: min(d.w, wide))
+                        Knob(title: "Box height", v: Binding(get: { min(s.bh, tall) }, set: { st.p.slides[i].bh = $0 }), range: 60...tall, normal: min(d.h, tall))
+                        Knob(title: "Gap between boxes", v: Binding(get: { min(s.gap, apart) }, set: { st.p.slides[i].gap = $0 }), range: 0...apart, normal: min(d.gap, apart))
+                        Toggle("Background subject in front of boxes", isOn: $st.p.slides[i].subjectOver)
+                        Button(n == 2 ? "Swap the boxes" : "Swap top and middle boxes") { st.p.slides[i].photos.swapAt(1, 2) }
+                        if n == 3 { Button("Swap middle and bottom boxes") { st.p.slides[i].photos.swapAt(2, 3) } }
+                    }
                     if [.stack, .swap, .boxes].contains(st.p.slides[i].layout) { Button("Swap top and bottom") { st.p.slides[i].photos.swapAt(0, 1); if st.p.slides[i].photos.count > 2 { st.p.slides[i].photos.swapAt(2, 3) } } }
                 }
                 WordsPanel(s: $st.p.slides[i])
                 if st.p.slides[i].layout == .cutout { CutPanel(s: $st.p.slides[i]) }
                 ForEach(0..<min(4, st.p.slides[i].photos.count), id: \.self) { c in
                     if let ph = st.p.slides[i].photos[c] {
-                        Section((st.p.slides[i].layout.boxed ? ["Top: ", "Bottom: ", "Top box: ", "Bottom box: "][c] : st.p.slides[i].layout == .cutout ? ["Top left: ", "Top right: ", "Bottom left: ", "Bottom right: "][c] : "") + ph.name) {
+                        Section((st.p.slides[i].layout.over > 0 ? ["Background: ", "Top box: ", st.p.slides[i].layout == .over2 ? "Bottom box: " : "Middle box: ", "Bottom box: "][c] : st.p.slides[i].layout.boxed ? ["Top: ", "Bottom: ", "Top box: ", "Bottom box: "][c] : st.p.slides[i].layout == .cutout ? ["Top left: ", "Top right: ", "Bottom left: ", "Bottom right: "][c] : "") + ph.name) {
                             Knob(title: "Zoom", v: Binding(get: { ph.zoom * 100 }, set: { st.p.slides[i].photos[c]?.zoom = max(1, $0 / 100) }), range: 100...600, unit: "%", normal: 100)
                             let k = placement(ph, frames(st.p.slides[i], st.p, unit: Double(st.p.outW) / 1080)[c]).scale
                             if k > 1.0001 { Label("Zoomed past full resolution, so this will look soft", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
@@ -412,14 +482,13 @@ struct Main: View {
             ToolbarItemGroup {
                 if let b = st.busy { ProgressView().controlSize(.small); Text(b) }
                 Menu("Add photos") { Button("Arrange automatically…") { st.pick(nil) }; Divider()
-                    Button("One per slide…") { st.pick(.single) }; Button("Stacked in twos…") { st.pick(.stack) }; Button("Swapped centres, in twos…") { st.pick(.swap) }; Button("Boxes, in fours…") { st.pick(.boxes) }; Button("Cut-out on a grid…") { st.pickGrid() }; Button("Each across two slides…") { st.pick(.swipe) } }
+                    Button("One per slide…") { st.pick(.single) }; Button("Stacked in twos…") { st.pick(.stack) }; Button("Swapped centres, in twos…") { st.pick(.swap) }; Button("Boxes, in fours…") { st.pick(.boxes) }; Button("Two boxes on a photo…") { st.pickOver(.over2) }; Button("Three boxes on a photo…") { st.pickOver(.over3) }; Button("Cut-out on a grid…") { st.pickGrid() }; Button("Each across two slides…") { st.pick(.swipe) } }
                 Button("New post") { st.asking = true }.disabled(st.p.slides.isEmpty)
-                Button("AirDrop all") { st.airdrop() }.disabled(st.p.slides.isEmpty || st.busy != nil).help("Export every slide and send them all to your phone")
-                Button("Export") { st.exporting = true }.disabled(st.p.slides.isEmpty || st.busy != nil).keyboardShortcut("e")
+                Button("Export") { st.openExport() }.disabled(st.p.slides.isEmpty || st.busy != nil).keyboardShortcut("e")
             }
         }
         .sheet(isPresented: $st.exporting) { ExportSheet() }
-        .confirmationDialog("Clear all slides?", isPresented: $st.asking) { Button("Clear slides", role: .destructive) { st.p.slides = []; st.sel = nil; st.previews = [:]; st.failed = []; st.clearCuts() } } message: { Text("Your original photos and past exports aren't touched.") }
+        .confirmationDialog("Clear all slides?", isPresented: $st.asking) { Button("Clear slides", role: .destructive) { st.p.slides = []; st.sel = nil; st.previews = [:]; st.thumbs = [:]; st.failed = []; st.clearCuts() } } message: { Text("Your original photos and past exports aren't touched.") }
         .alert("Photo Borders", isPresented: Binding(get: { st.message != nil }, set: { if !$0 { st.message = nil } })) { Button("OK") {} } message: { Text(st.message ?? "") }
         .frame(minWidth: 980, minHeight: 640)
     }
@@ -427,8 +496,12 @@ struct Main: View {
 }
 final class Delegate: NSObject, NSApplicationDelegate {
     var st: Store?
-    func applicationWillFinishLaunching(_ n: Notification) { if snap == nil { try? FileManager.default.removeItem(at: Store.outbox) } }   // copies from earlier AirDrops
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+    func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
+        guard let st, st.working else { return .terminateNow }      // finish writing the pictures first
+        st.quitWhenDone { s.reply(toApplicationShouldTerminate: true) }; return .terminateLater
+    }
+    func applicationDidBecomeActive(_ n: Notification) { st?.checkFiles() }
     func applicationWillTerminate(_ n: Notification) { st?.save() }
     func applicationDidFinishLaunching(_ n: Notification) {
         guard let snap else { return }

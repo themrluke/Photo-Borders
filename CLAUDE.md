@@ -43,13 +43,27 @@ Look at the exported pictures as well as running checks.
 - Apple's subject detector works on a small copy of about 512 px. The app runs it twice, on the whole photo and then on just the subject, and refines the edge against the full-size photo.
 - The detector finds no subject in skylines, so there is a separate sky mask. Its detection size is 900 px on purpose: 1600 px let the sky leak into towers. The default sky reach is 0.4, because 0.5 ate into grey towers.
 - For text behind a subject, scale only the mask and reuse the photo pixels already rendered. Scaling a cut-out separately changed the edges.
+- A file picker cannot open at a Finder tag. A folder of links to the tagged photos worked, but it was rejected as a hassle. Keep the normal picker.
+
+- The resize leaves alpha at about 0.9995 in places, which let the border colour tint dark pixels by up to 4 levels. `solid()` fixes it. Solid-colour tests must now match exactly.
+- To check for border leaks, render with two different border colours and a width of 0: the pictures must be identical.
+- Compare versions as PNG. JPEG exaggerates one-level differences.
+- Subject detection once gave a very slightly different edge (766 pixels, at most 5 levels) in one run of the same version. Repeat before blaming a change.
+
+## Keep it light
+
+- Idle use should stay at about 0% of a processor core: no timers, polling or background work while nothing changes.
+- The slide list uses 640 px pictures. Only the 8 most recently used photos keep a large preview, and deleted photos are released.
+- Core Image and Vision already use the GPU and Neural Engine. Export time is mostly opening HEIC files: rendering several slides at once only cut 2.8 s to 2.4 s for 13 pictures, so it stays one at a time.
+- After the first mask is shown, a new one is worked out only when movement stops for 0.25 seconds.
+- The post is saved 0.6 seconds after the last change. A save file that cannot be read is kept as a copy, never overwritten.
 
 ## Known weak spots
 
 - Thin masts and scaffolding against the sky are lost or keep a pale edge.
 - In "all but the sky" mode, pale walls and roads can be mistaken for sky.
 - Loose, flyaway hair has not been tested.
-- Not tested: a real Instagram upload, AirDrop through to a phone (its window opens with every slide), and pinch or scroll zoom.
+- Not tested: a real Instagram upload, AirDrop through to a phone, and pinch or scroll zoom.
 
 ## Ideas discussed, not built
 
