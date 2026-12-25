@@ -5,9 +5,10 @@ import ImageIO
 import UniformTypeIdentifiers
 
 // ---------- Model ----------
-enum Layout: String, Codable, CaseIterable { case single, stack, swipe, swap, cutout
-    var title: String { self == .single ? "One photo" : self == .stack ? "Two stacked" : self == .swipe ? "Across two slides" : self == .swap ? "Swapped centres" : "Cut-out on a grid" }
-    var holds: Int { self == .cutout ? 4 : self == .stack || self == .swap ? 2 : 1 }
+enum Layout: String, Codable, CaseIterable { case single, stack, swipe, swap, boxes, cutout
+    var title: String { self == .single ? "One photo" : self == .stack ? "Two stacked" : self == .swipe ? "Across two slides" : self == .swap ? "Swapped centres" : self == .boxes ? "Boxes, four photos" : "Cut-out on a grid" }
+    var boxed: Bool { self == .swap || self == .boxes }     // two halves with a box in each
+    var holds: Int { self == .cutout || self == .boxes ? 4 : self == .stack || self == .swap ? 2 : 1 }
     var outputs: Int { self == .swipe ? 2 : 1 }
 }
 struct Photo: Codable, Identifiable, Equatable {
@@ -19,7 +20,7 @@ struct Photo: Codable, Identifiable, Equatable {
 }
 struct Slide: Codable, Identifiable, Equatable {
     var id = UUID(); var layout: Layout; var photos: [Photo?]; var whole = false
-    // Swapped centres only. Optional, so posts saved by older versions still open. Pixels on a 1080-wide slide.
+    // Swapped centres and boxes only. Optional, so posts saved by older versions still open. Pixels on a 1080-wide slide.
     var boxW: Double?, boxH: Double?, split: Double?
     var bw: Double { get { boxW ?? 480 } set { boxW = newValue } }
     var bh: Double { get { boxH ?? 480 } set { boxH = newValue } }
@@ -44,6 +45,8 @@ func swapCells(_ a: Photo?, _ b: Photo?) -> [Photo?] {
     func fresh(_ p: Photo?) -> Photo? { p.map { Photo(path: $0.path, w: $0.w, h: $0.h) } }
     return [a, b, fresh(b), fresh(a)]
 }
+/// Boxes has the same four cells, each with its own photo. In reading order: top, box on top, bottom, box on bottom.
+func boxCells(_ a: [Photo?]) -> [Photo?] { [0, 2, 1, 3].map { $0 < a.count ? a[$0] : nil } }
 struct Project: Codable, Equatable {
     var slides: [Slide] = []
     var linked = true
@@ -64,20 +67,20 @@ func canvasSize(_ s: Slide, _ p: Project, unit: Double) -> CGSize {
 }
 func frames(_ s: Slide, _ p: Project, unit u: Double) -> [CGRect] {
     let c = canvasSize(s, p, unit: u)
-    let bx = (p.bx * u).rounded(), by = (p.by * u).rounded(), g = ((s.layout == .swap || s.layout == .cutout ? s.gap : p.bg) * u).rounded()
+    let bx = (p.bx * u).rounded(), by = (p.by * u).rounded(), g = ((s.layout.boxed || s.layout == .cutout ? s.gap : p.bg) * u).rounded()
     var out: [CGRect]
     if s.layout == .cutout {
         let h = ((c.height - 2 * by - g) / 2).rounded(.down), w = ((c.width - 2 * bx - g) / 2).rounded(.down)
         return [by, c.height - by - h].flatMap { y in [bx, c.width - bx - w].map { CGRect(x: $0, y: y, width: w, height: h) } }
     }
-    if s.layout == .stack || s.layout == .swap {
+    if s.layout == .stack || s.layout.boxed {
         let h = ((c.height - 2 * by - g) / 2).rounded(.down)
         out = [CGRect(x: bx, y: by, width: c.width - 2 * bx, height: h),
                CGRect(x: bx, y: c.height - by - h, width: c.width - 2 * bx, height: h)]
     } else {
         out = [CGRect(x: bx, y: by, width: c.width - 2 * bx, height: c.height - 2 * by)]
     }
-    if s.layout == .swap {
+    if s.layout.boxed {
         // same parity as the half, so the box is centred to the exact pixel
         func even(_ v: Double, _ full: Double) -> Double { full - 2 * max(0, ((full - v) / 2).rounded()) }
         out += out.map { r in let w = even(s.bw * u, r.width), h = even(s.bh * u, r.height)
@@ -140,7 +143,7 @@ func render(_ s: Slide, _ p: Project) throws -> [CGImage] {
         let black = CIImage(color: .black).cropped(to: full)
         let m = l.outputImage!.applyingFilter("CIColorClamp").transformed(by: move).cropped(to: flip(all[i])).composited(over: black)
         var top = plain.applyingFilter("CIBlendWithRedMask", parameters: ["inputBackgroundImage": CIImage.empty(), "inputMaskImage": m]).cropped(to: flip(all[i]))
-        if s.layout == .swap && i < 2 { top = top.applyingFilter("CISourceOutCompositing", parameters: ["inputBackgroundImage": CIImage(color: .white).cropped(to: flip(all[i + 2]))]) }
+        if s.layout.boxed && i < 2 { top = top.applyingFilter("CISourceOutCompositing", parameters: ["inputBackgroundImage": CIImage(color: .white).cropped(to: flip(all[i + 2]))]) }
         canvas = top.composited(over: canvas)
     }
     if s.layout == .cutout, s.photos.count > 4, let ph = s.photos[4] {
@@ -196,6 +199,7 @@ func previewImage(_ url: URL) -> CGImage? {
 }
 /// Portraits get a slide each, landscapes pair up, a leftover landscape goes across two slides.
 func arrange(_ photos: [Photo], as l: Layout?) -> [Slide] {
+    if l == .boxes { return stride(from: 0, to: photos.count, by: 4).map { Slide(layout: .boxes, photos: boxCells(Array(photos[$0..<min($0 + 4, photos.count)]))) } }
     var out: [Slide] = [], held: Photo?, spot = 0
     for ph in photos {
         if l == .swap {

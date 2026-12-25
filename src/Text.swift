@@ -125,7 +125,7 @@ struct FrontLayer: View {
                         .position(x: (pl.rect.minX - f.minX) * u + c.box.midX * k, y: (pl.rect.minY - f.minY) * u + c.box.midY * k) }
             }
             .frame(width: f.width * u, height: f.height * u).clipped()
-            .mask { if slide.layout == .swap && i < 2 { let b = fr[i + 2]   // the box in the middle stays on top
+            .mask { if slide.layout.boxed && i < 2 { let b = fr[i + 2]   // the box in the middle stays on top
                 Path { q in q.addRect(CGRect(x: 0, y: 0, width: f.width * u, height: f.height * u)); q.addRect(CGRect(x: (b.minX - f.minX) * u, y: (b.minY - f.minY) * u, width: b.width * u, height: b.height * u)) }.fill(style: FillStyle(eoFill: true)) } else { Rectangle() } }
             .position(x: f.midX * u, y: f.midY * u).allowsHitTesting(false)
             .onAppear { st.needFront(ph, slide, pl.scale) }
@@ -146,8 +146,8 @@ struct WordsPanel: View {
                     if let e = st.frontErrors[k] { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                     else if st.fronts[k] == nil { Text("Finding the subject…").foregroundStyle(.secondary) } } }
                 if s.frontMode == "sky" || cellsBehindWords(s, st.p).contains(where: { i in s.photos[i].flatMap { st.fronts[Store.frontKey($0, s)]?.usedSky } ?? false }) {
-                    Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = ($0 / 5).rounded() * 5 / 100 }), range: 0...100, unit: "%") }
-                Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: ""); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "")
+                    Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = ($0 / 5).rounded() * 5 / 100 }), range: 0...100, unit: "%", normal: 40) }
+                Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0)
             }
         }
         ForEach($s.texts) { $w in
@@ -160,14 +160,14 @@ struct WordsPanel: View {
                 }
                 let m = Fonts.members(Fonts.family(w.font))
                 if m.count > 1 { Picker("Style", selection: $w.font) { ForEach(m, id: \.ps) { Text($0.name).tag($0.ps) } } }
-                Knob(title: "Size", v: $w.size, range: 20...900)
+                Knob(title: "Size", v: $w.size, range: 20...900, normal: 170)
                 ColorPicker("Colour", selection: Binding(get: { Color(.sRGB, red: w.color[0], green: w.color[1], blue: w.color[2]) },
                     set: { if let c = NSColor($0).usingColorSpace(.sRGB) { w.color = [c.redComponent, c.greenComponent, c.blueComponent].map { min(1, max(0, $0)) } } }), supportsOpacity: false)
                 HStack(spacing: 5) { ForEach(swatches, id: \.self) { c in
                     Button { w.color = c } label: { Circle().fill(Color(.sRGB, red: c[0], green: c[1], blue: c[2])).overlay(Circle().stroke(.gray.opacity(0.6))).frame(width: 17, height: 17) }.buttonStyle(.plain) } }
-                Knob(title: "Opacity", v: Binding(get: { w.alpha * 100 }, set: { w.alpha = $0 / 100 }), range: 5...100, unit: "%")
+                Knob(title: "Opacity", v: Binding(get: { w.alpha * 100 }, set: { w.alpha = $0 / 100 }), range: 5...100, unit: "%", normal: 100)
                 Toggle("Vertical", isOn: $w.vertical)
-                if !w.vertical { Knob(title: "Letter spacing", v: $w.spacing, range: -20...100, unit: "%")
+                if !w.vertical { Knob(title: "Letter spacing", v: $w.spacing, range: -20...100, unit: "%", normal: 0)
                     if w.text.contains("\n") { Picker("Align", selection: $w.align) { Text("Left").tag(0); Text("Centre").tag(1); Text("Right").tag(2) } } }
                 HStack { Button("Centre across") { w.x = 0 }; Button("Remove", role: .destructive) { let id = w.id; s.texts.removeAll { $0.id == id } } }
             } header: { Text(w.text.isEmpty ? "Empty text" : w.text).lineLimit(1) }
@@ -198,7 +198,7 @@ struct ExportSheet: View {
                     Picker("Shape", selection: $st.p.ratioH) { ForEach(shapes, id: \.0) { Text($0.1).tag($0.0) } }
                     Picker("Width", selection: $st.p.outW) { Text("1080, Instagram's maximum").tag(1080); Text("2160").tag(2160); Text("3240").tag(3240) }
                     Picker("Format", selection: $st.p.png) { Text("JPEG").tag(false); Text("PNG, lossless").tag(true) }
-                    if !st.p.png { Knob(title: "JPEG quality", v: Binding(get: { st.p.quality * 100 }, set: { st.p.quality = $0 / 100 }), range: 60...100, unit: "%") }
+                    if !st.p.png { Knob(title: "JPEG quality", v: Binding(get: { st.p.quality * 100 }, set: { st.p.quality = $0 / 100 }), range: 60...100, unit: "%", normal: 100) }
                     Picker("Slides", selection: $st.onlyThis) { Text("All").tag(false); Text("Only the selected one").tag(true) }
                     let n = st.onlyThis ? (st.index(st.sel).map { st.p.slides[$0].layout.outputs } ?? 0) : st.outputs
                     LabeledContent("Result", value: "\(n) \(n == 1 ? "file" : "files"), \(st.p.outW) × \(st.p.ratioH * st.p.outW / 1080) pixels, sRGB")

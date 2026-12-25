@@ -31,6 +31,8 @@ The test programs used so far were temporary and are not in this repository. The
 - text with zero opacity leaves the photo unchanged (within 1/255)
 - all five shapes at all three widths export at the right size
 - photos, boxes, cut-outs and text can be dragged
+- switching layouts never loses a photo
+- each slider's reset button works
 
 Look at the exported pictures as well as running checks.
 
@@ -47,7 +49,7 @@ Look at the exported pictures as well as running checks.
 - Thin masts and scaffolding against the sky are lost or keep a pale edge.
 - In "all but the sky" mode, pale walls and roads can be mistaken for sky.
 - Loose, flyaway hair has not been tested.
-- Not tested: a real Instagram upload, AirDrop, and pinch or scroll zoom.
+- Not tested: a real Instagram upload, AirDrop through to a phone (its window opens with every slide), and pinch or scroll zoom.
 
 ## Ideas discussed, not built
 

@@ -12,7 +12,6 @@ final class Store: ObservableObject {
     @Published var failed: Set<String> = []
     @Published var busy: String?
     @Published var message: String?
-    @Published var last: [URL] = []
     var hover: (UUID, Set<Int>)?      // boxes sit above halves, so the highest cell wins
     var from: Photo?                 // photo as it was when a drag or pinch began
     @Published var asking = false
@@ -143,37 +142,66 @@ final class Store: ObservableObject {
     func setLayout(_ i: Int, _ l: Layout) {
         var s = p.slides[i]; guard s.layout != l else { return }
         // every photo stays in the post: what the new layout can't hold gets its own slides after this one
-        var pool = s.photos.count == 4 ? Array(s.photos.prefix(2)) : s.photos
+        if s.layout == .swap && l == .boxes { s.photos = [s.photos[0], nil, s.photos[2], nil]; s.layout = l; p.slides[i] = s; return }   // the top half stays as it is
+        var pool = s.layout == .swap ? Array(s.photos.prefix(2)) : s.layout == .boxes ? boxCells(s.photos) : s.photos
         if s.layout == .cutout, let q = pool.last ?? nil { pool[4] = Photo(path: q.path, w: q.w, h: q.h) }
         let all = pool.compactMap { $0 }, had: [Photo?] = Array(all.prefix(l.holds))
         p.slides.insert(contentsOf: arrange(Array(all.dropFirst(l.holds)), as: nil), at: i + 1)
         s.layout = l
         if l == .swap { s.photos = swapCells(had.first ?? nil, had.count > 1 ? had[1] : nil); p.slides[i] = s; return }
-        s.photos = had
+        s.photos = l == .boxes ? boxCells(had) : had
         while s.photos.count < l.holds { s.photos.append(nil) }
         if l == .cutout { s.photos.append(nil) }
         p.slides[i] = s
     }
+    private func ready(_ q: Project) -> Bool {
+        if q.slides.contains(where: { $0.photos.contains { $0 == nil } }) { message = "One slide has an empty space. Drop a photo into it or change its layout first."; return false }
+        return true
+    }
+    private func make(_ q: Project, in dir: URL, then done: @escaping ([URL]) -> Void) {
+        busy = "Exporting…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Result { () throws -> [URL] in try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                return try exportAll(q, to: dir) { n in DispatchQueue.main.async { self.busy = "Exporting \(n + 1) of \(q.slides.count)…" } } }
+            DispatchQueue.main.async { self.busy = nil
+                switch r { case .success(let u): done(u); case .failure(let e): self.message = e.localizedDescription } }
+        }
+    }
+    private func stamp() -> String { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH.mm.ss"; return "Instagram " + f.string(from: Date()) }
     func export() {
         var q = p; if onlyThis, let i = index(sel) { q.slides = [p.slides[i]] }
-        if q.slides.contains(where: { $0.photos.contains { $0 == nil } }) { message = "One slide has an empty space. Drop a photo into it or change its layout first."; return }
+        guard ready(q) else { return }
         let o = NSOpenPanel(); o.canChooseDirectories = true; o.canChooseFiles = false; o.canCreateDirectories = true; o.prompt = "Export here"
         o.message = "A new folder of numbered slides will be made inside the folder you pick."
         o.directoryURL = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
         guard o.runModal() == .OK, let root = o.url else { return }
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        let dir = root.appendingPathComponent("Instagram " + f.string(from: Date()))
-        busy = "Exporting…"
-        let job = q
-        DispatchQueue.global(qos: .userInitiated).async { let q = job
-            let r = Result { () throws -> [URL] in try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-                return try exportAll(q, to: dir) { n in DispatchQueue.main.async { self.busy = "Exporting \(n + 1) of \(q.slides.count)…" } } }
-            DispatchQueue.main.async { self.busy = nil
-                switch r { case .success(let u): self.last = u; NSWorkspace.shared.activateFileViewerSelecting(u)
-                case .failure(let e): self.message = e.localizedDescription } }
+        make(q, in: root.appendingPathComponent(stamp())) { NSWorkspace.shared.activateFileViewerSelecting($0) }
+    }
+    /// Exports every slide with the current export options to a temporary folder, then opens AirDrop with all of them.
+    private let courier = Courier()
+    static let outbox = FileManager.default.temporaryDirectory.appendingPathComponent("Photo Borders AirDrop")
+    func airdrop() {
+        guard ready(p) else { return }
+        make(p, in: Self.outbox.appendingPathComponent(stamp())) { files in
+            self.courier.failed = { self.message = $0 }
+            self.courier.send(files)
         }
     }
-    func airdrop() { NSSharingService(named: .sendViaAirDrop)?.perform(withItems: last) }
+}
+/// Holds on to the AirDrop window's service until it is finished, and reports problems.
+final class Courier: NSObject, NSSharingServiceDelegate {
+    private var service: NSSharingService?
+    var failed: (String) -> Void = { _ in }
+    func send(_ files: [URL]) {
+        guard let s = NSSharingService(named: .sendViaAirDrop), s.canPerform(withItems: files) else { failed("AirDrop isn't available. Turn on Wi-Fi and Bluetooth on this Mac, then try again."); return }
+        s.delegate = self; service = s; s.perform(withItems: files)
+    }
+    func sharingService(_ s: NSSharingService, didShareItems items: [Any]) { service = nil }
+    func sharingService(_ s: NSSharingService, didFailToShareItems items: [Any], error: Error) {
+        service = nil; let e = error as NSError
+        if !(e.domain == NSCocoaErrorDomain && e.code == NSUserCancelledError) { failed("AirDrop didn't finish. \(error.localizedDescription)") }
+    }
+    func sharingService(_ s: NSSharingService, sourceWindowForShareItems items: [Any], sharingContentScope scope: UnsafeMutablePointer<NSSharingService.SharingContentScope>) -> NSWindow? { NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible } }
 }
 
 // One photo inside its frame. Panning and zooming never touch the frame, so the border stays put.
@@ -190,7 +218,7 @@ struct Cell: View {
                 }
                 .frame(width: r.width, height: r.height).offset(x: r.midX - f.midX, y: r.midY - f.midY)
                 .onAppear { st.need(ph.path) }.onChange(of: ph.path) { _, n in st.need(n) }
-            } else { Rectangle().fill(.gray.opacity(0.18)).overlay { if live { Text("Drop a photo here, or click").foregroundStyle(.gray) } } }
+            } else { Rectangle().fill(slide.layout.boxed && i > 1 ? Color(white: 0.78) : Color(white: 0.88)).overlay(alignment: slide.layout.boxed && i < 2 ? .top : .center) { if live { Text("Drop a photo here, or click").foregroundStyle(Color(white: 0.35)).multilineTextAlignment(.center).padding(6) } } }
         }
         .frame(width: f.width, height: f.height).clipped().contentShape(Rectangle())
         .onHover { h in if live { if st.hover?.0 != slide.id { if h { st.hover = (slide.id, [i]) } } else if h { st.hover?.1.insert(i) } else { st.hover?.1.remove(i) } } }
@@ -280,10 +308,12 @@ struct SlideView: View {
     }
 }
 struct Knob: View {
-    let title: String; @Binding var v: Double; let range: ClosedRange<Double>; var unit = "px"
+    let title: String; @Binding var v: Double; let range: ClosedRange<Double>; var unit = "px"; let normal: Double
     var body: some View { VStack(alignment: .leading, spacing: 3) {
         HStack { Text(title); Spacer(); Text("\(Int(v.rounded())) \(unit)").monospacedDigit().foregroundStyle(.secondary) }
-        Slider(value: Binding(get: { v }, set: { v = $0.rounded() }), in: range).labelsHidden().frame(maxWidth: .infinity) } }
+        HStack(spacing: 6) { Slider(value: Binding(get: { v }, set: { v = $0.rounded() }), in: range).labelsHidden().frame(maxWidth: .infinity)
+            Button { v = normal } label: { Image(systemName: "arrow.counterclockwise").imageScale(.small).frame(width: 18, height: 18).contentShape(Rectangle()) }
+                .buttonStyle(.borderless).disabled(abs(v - normal) < 0.01).help("Reset to \(Int(normal)) \(unit)").accessibilityLabel("Reset \(title)") } } }
 }
 struct CutPanel: View {
     @EnvironmentObject var st: Store
@@ -292,16 +322,16 @@ struct CutPanel: View {
         Section("Subject") {
             if let ph = s.photos[4] {
                 let c = st.cuts[Store.cutKey(ph, s)]
-                Knob(title: "Size", v: Binding(get: { ph.zoom * 100 }, set: { s.photos[4]?.zoom = $0 / 100 }), range: 20...400, unit: "%")
+                Knob(title: "Size", v: Binding(get: { ph.zoom * 100 }, set: { s.photos[4]?.zoom = $0 / 100 }), range: 20...400, unit: "%", normal: 100)
                 if let c, subjectRect(ph, box: c.box, stands: c.stands, in: inner(s, st.p, unit: Double(st.p.outW) / 1080)).scale > 1.0001 {
                     Label("Bigger than full resolution, so this will look soft", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                 if let n = c?.count, n > 1 || s.whom > 0 { Picker("Cut out", selection: $s.whom) { Text("Everything found").tag(0); ForEach(1...max(n, s.whom), id: \.self) { Text("Subject \($0) only").tag($0) } } }
-                if c?.own != true { Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: ""); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "") }
+                if c?.own != true { Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0) }
                 Toggle("Can overlap the border", isOn: $s.overlap)
                 HStack { Button("Reset position") { s.photos[4]?.zoom = 1; s.photos[4]?.cx = 0; s.photos[4]?.cy = 0 }
                     Button("Replace…") { if let q = st.choose(many: false)?.first { st.replace(s.id, 4, q) } } }
             } else { Button("Choose photo…") { if let q = st.choose(many: false)?.first { st.replace(s.id, 4, q) } } }
-            Knob(title: "Gap between backgrounds", v: $s.gap, range: 0...200)
+            Knob(title: "Gap between backgrounds", v: $s.gap, range: 0...200, normal: 0)
         }
     }
 }
@@ -310,8 +340,8 @@ struct Inspector: View {
     var body: some View {
         Form {
             Section("Border, all slides") {
-                Knob(title: st.p.linked ? "Width" : "Left and right", v: $st.p.side, range: 0...200)
-                if !st.p.linked { Knob(title: "Top and bottom", v: $st.p.top, range: 0...400); Knob(title: "Between stacked photos", v: $st.p.gap, range: 0...200) }
+                Knob(title: st.p.linked ? "Width" : "Left and right", v: $st.p.side, range: 0...200, normal: 24)
+                if !st.p.linked { Knob(title: "Top and bottom", v: $st.p.top, range: 0...400, normal: 24); Knob(title: "Between stacked photos", v: $st.p.gap, range: 0...200, normal: 24) }
                 Toggle("Same width everywhere", isOn: Binding(get: { st.p.linked }, set: { on in if !on { st.p.top = st.p.side; st.p.gap = st.p.side }; st.p.linked = on }))
                 ColorPicker("Colour", selection: Binding(get: { Color(.sRGB, red: st.p.color[0], green: st.p.color[1], blue: st.p.color[2]) },
                     set: { if let c = NSColor($0).usingColorSpace(.sRGB) { st.p.color = [c.redComponent, c.greenComponent, c.blueComponent].map { min(1, max(0, $0)) } } }), supportsOpacity: false)
@@ -319,22 +349,22 @@ struct Inspector: View {
             if let i = st.index(st.sel) {
                 Section("This slide") {
                     Picker("Layout", selection: Binding(get: { st.p.slides[i].layout }, set: { st.setLayout(i, $0) })) { ForEach(Layout.allCases, id: \.self) { Text($0.title).tag($0) } }
-                    if ![.swap, .cutout].contains(st.p.slides[i].layout) { Toggle("Show whole photo, no crop", isOn: $st.p.slides[i].whole) }
-                    if st.p.slides[i].layout == .swap {
+                    if ![.swap, .boxes, .cutout].contains(st.p.slides[i].layout) { Toggle("Show whole photo, no crop", isOn: $st.p.slides[i].whole) }
+                    if st.p.slides[i].layout.boxed {
                         let r = frames(st.p.slides[i], st.p, unit: 1)[0]
-                        Knob(title: "Box width", v: $st.p.slides[i].bw, range: 100...max(101, r.width))
-                        Knob(title: "Box height", v: $st.p.slides[i].bh, range: 100...max(101, r.height))
-                        Knob(title: "Gap between halves", v: $st.p.slides[i].gap, range: 0...200)
+                        Knob(title: "Box width", v: $st.p.slides[i].bw, range: 100...max(101, r.width), normal: 480)
+                        Knob(title: "Box height", v: $st.p.slides[i].bh, range: 100...max(101, r.height), normal: 480)
+                        Knob(title: "Gap between halves", v: $st.p.slides[i].gap, range: 0...200, normal: 0)
                         Button("Make box square") { st.p.slides[i].bh = min(st.p.slides[i].bw, r.height); st.p.slides[i].bw = st.p.slides[i].bh }
                     }
-                    if [.stack, .swap].contains(st.p.slides[i].layout) { Button("Swap top and bottom") { st.p.slides[i].photos.swapAt(0, 1); if st.p.slides[i].photos.count > 2 { st.p.slides[i].photos.swapAt(2, 3) } } }
+                    if [.stack, .swap, .boxes].contains(st.p.slides[i].layout) { Button("Swap top and bottom") { st.p.slides[i].photos.swapAt(0, 1); if st.p.slides[i].photos.count > 2 { st.p.slides[i].photos.swapAt(2, 3) } } }
                 }
                 WordsPanel(s: $st.p.slides[i])
                 if st.p.slides[i].layout == .cutout { CutPanel(s: $st.p.slides[i]) }
                 ForEach(0..<min(4, st.p.slides[i].photos.count), id: \.self) { c in
                     if let ph = st.p.slides[i].photos[c] {
-                        Section((st.p.slides[i].layout == .swap ? ["Top: ", "Bottom: ", "Top box: ", "Bottom box: "][c] : st.p.slides[i].layout == .cutout ? ["Top left: ", "Top right: ", "Bottom left: ", "Bottom right: "][c] : "") + ph.name) {
-                            Knob(title: "Zoom", v: Binding(get: { ph.zoom * 100 }, set: { st.p.slides[i].photos[c]?.zoom = max(1, $0 / 100) }), range: 100...600, unit: "%")
+                        Section((st.p.slides[i].layout.boxed ? ["Top: ", "Bottom: ", "Top box: ", "Bottom box: "][c] : st.p.slides[i].layout == .cutout ? ["Top left: ", "Top right: ", "Bottom left: ", "Bottom right: "][c] : "") + ph.name) {
+                            Knob(title: "Zoom", v: Binding(get: { ph.zoom * 100 }, set: { st.p.slides[i].photos[c]?.zoom = max(1, $0 / 100) }), range: 100...600, unit: "%", normal: 100)
                             let k = placement(ph, frames(st.p.slides[i], st.p, unit: Double(st.p.outW) / 1080)[c]).scale
                             if k > 1.0001 { Label("Zoomed past full resolution, so this will look soft", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                             HStack { Button("Centre and reset") { st.p.slides[i].photos[c]?.zoom = 1; st.p.slides[i].photos[c]?.cx = 0; st.p.slides[i].photos[c]?.cy = 0 }
@@ -382,14 +412,14 @@ struct Main: View {
             ToolbarItemGroup {
                 if let b = st.busy { ProgressView().controlSize(.small); Text(b) }
                 Menu("Add photos") { Button("Arrange automatically…") { st.pick(nil) }; Divider()
-                    Button("One per slide…") { st.pick(.single) }; Button("Stacked in twos…") { st.pick(.stack) }; Button("Swapped centres, in twos…") { st.pick(.swap) }; Button("Cut-out on a grid…") { st.pickGrid() }; Button("Each across two slides…") { st.pick(.swipe) } }
+                    Button("One per slide…") { st.pick(.single) }; Button("Stacked in twos…") { st.pick(.stack) }; Button("Swapped centres, in twos…") { st.pick(.swap) }; Button("Boxes, in fours…") { st.pick(.boxes) }; Button("Cut-out on a grid…") { st.pickGrid() }; Button("Each across two slides…") { st.pick(.swipe) } }
                 Button("New post") { st.asking = true }.disabled(st.p.slides.isEmpty)
-                Button("AirDrop") { st.airdrop() }.disabled(st.last.isEmpty).help("Send the last export to your phone")
+                Button("AirDrop all") { st.airdrop() }.disabled(st.p.slides.isEmpty || st.busy != nil).help("Export every slide and send them all to your phone")
                 Button("Export") { st.exporting = true }.disabled(st.p.slides.isEmpty || st.busy != nil).keyboardShortcut("e")
             }
         }
         .sheet(isPresented: $st.exporting) { ExportSheet() }
-        .confirmationDialog("Clear all slides?", isPresented: $st.asking) { Button("Clear slides", role: .destructive) { st.p.slides = []; st.sel = nil; st.last = []; st.previews = [:]; st.failed = []; st.clearCuts() } } message: { Text("Your original photos and past exports aren't touched.") }
+        .confirmationDialog("Clear all slides?", isPresented: $st.asking) { Button("Clear slides", role: .destructive) { st.p.slides = []; st.sel = nil; st.previews = [:]; st.failed = []; st.clearCuts() } } message: { Text("Your original photos and past exports aren't touched.") }
         .alert("Photo Borders", isPresented: Binding(get: { st.message != nil }, set: { if !$0 { st.message = nil } })) { Button("OK") {} } message: { Text(st.message ?? "") }
         .frame(minWidth: 980, minHeight: 640)
     }
@@ -397,6 +427,7 @@ struct Main: View {
 }
 final class Delegate: NSObject, NSApplicationDelegate {
     var st: Store?
+    func applicationWillFinishLaunching(_ n: Notification) { if snap == nil { try? FileManager.default.removeItem(at: Store.outbox) } }   // copies from earlier AirDrops
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ n: Notification) { st?.save() }
     func applicationDidFinishLaunching(_ n: Notification) {

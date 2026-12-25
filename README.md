@@ -6,7 +6,7 @@ App to easily edit photo style and export for instagram carousel in maximum qual
 
 ## What it does
 
-- **Layouts:** one photo, two stacked, one photo across two swipeable slides, swapped centres, or a cut-out subject over a four-photo grid.
+- **Layouts:** one photo, two stacked, one photo across two swipeable slides, swapped centres, boxes with four photos, or a cut-out subject over a four-photo grid.
 - **Borders:** adjustable width and colour. Cropping and zooming never change the border.
 - **Text:** English or Chinese, any installed font, in front of or behind the subject.
 - **Automatic masks:** made on the Mac with Apple's Vision framework. Photos are not uploaded anywhere.
@@ -21,7 +21,9 @@ Original photos are only read, never changed.
 3. **Position each photo.** Drag it to move it, and scroll or pinch to zoom. Double-click to reset it. A warning appears if you zoom past full resolution.
 4. **Set the border.** Change **Width** and **Colour** on the right. This applies to every slide. Turn off **Same width everywhere** to set the sides, top and bottom, and middle gap separately.
 5. **Export.** Click **Export**, choose a preset, then pick a folder. The slides are saved there in a new folder, numbered in posting order.
-6. **Post.** Click **AirDrop** to send the last export to your phone, then add the slides to Instagram in number order.
+6. **Post.** Click **AirDrop all**. It prepares every slide with your current export options and opens AirDrop with the full set, so you do not need to export first. Pick your iPhone, then add the slides to Instagram in number order.
+
+The small arrow next to each slider puts it back to its default.
 
 Your post is saved as you work and comes back when you reopen the app. **New post** clears it, but does not touch your photos or exports.
 
@@ -41,6 +43,10 @@ Choose **Add photos > Cut-out on a grid**. Pick four background photos, then the
 ### Swapped centres
 
 Two halves, each with the other photo in a box in the middle. Set **Box width** and **Box height** on the right. All four crops move separately.
+
+### Boxes, four photos
+
+Like swapped centres, but with four different photos: A with B in its box on top, and C with D in its box below. Choose **Add photos > Boxes, in fours** and pick them in filename order A, B, C, D, or change a slide's **Layout** and drop a photo into each space.
 
 ### Export presets
 
