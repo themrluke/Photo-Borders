@@ -16,11 +16,16 @@ enum Layout: String, Codable, CaseIterable { case single, stack, swipe, swap, bo
 struct Photo: Codable, Identifiable, Equatable {
     var id = UUID(); var path: String; var w: Double; var h: Double
     var zoom = 1.0; var cx = 0.0; var cy = 0.0          // cx, cy: -1...1, 0 = centred
+    var fixes: [Stroke]?                                // brush strokes on this photo's mask
+    var painted: Bool { fixes?.contains { $0.add } ?? false }
     var url: URL { URL(fileURLWithPath: path) }
     var name: String { url.lastPathComponent }
-    var landscape: Bool { w > h }
+    /// Wide and square photos are shown whole on their own slide. Tall ones fill it.
+    var fits: Bool { w >= h }
 }
 struct Slide: Codable, Identifiable, Equatable {
+    func photo(_ i: Int) -> Photo? { photos.indices.contains(i) ? photos[i] : nil }
+    mutating func edit(_ i: Int, _ c: (inout Photo) -> Void) { if var ph = photo(i) { c(&ph); photos[i] = ph } }
     var id = UUID(); var layout: Layout; var photos: [Photo?]; var whole = false
     // Layouts with boxes only. Optional, so posts saved by older versions still open. Pixels on a 1080-wide slide.
     var boxW: Double?, boxH: Double?, split: Double?
@@ -40,6 +45,8 @@ struct Slide: Codable, Identifiable, Equatable {
     var texts: [Words] { get { words ?? [] } set { words = newValue } }
     var frontMode: String { get { subjectOver && front != "sky" ? "subject" : front ?? "auto" } set { front = newValue } }
     var skyReach: Double { get { reach ?? 0.4 } set { reach = newValue } }
+    // This slide's own border on all four sides, and its own gap between stacked photos. Nil follows the whole post.
+    var rim: Double?, seam: Double?
     var trimPx: Double { trimStep / 2 }
     var softPx: Double { softStep / 2 }
     var gap: Double { get { split ?? layout.box.gap } set { split = newValue } }
@@ -87,10 +94,11 @@ func frames(_ s: Slide, _ p: Project, unit u: Double) -> [CGRect] {
     let c = canvasSize(s, p, unit: u)
     // Short shapes can't fit the thickest borders, so every photo keeps at least 60 px of height. Linked borders stay equal.
     let two = s.layout == .stack || s.layout.boxed || s.layout == .cutout, room = c.height - (s.layout.over > 0 ? 240 : two ? 120 : 60) * u
-    var bx = (p.bx * u).rounded(), by = (p.by * u).rounded(), g = two ? ((s.layout == .stack ? p.bg : s.gap) * u).rounded() : 0
-    if p.linked {
-        let most = (s.layout == .stack ? room / 3 : (room - g) / 2).rounded(.down)
-        if bx > most { bx = most; by = most; if s.layout == .stack { g = most } }
+    var bx = ((s.rim ?? p.bx) * u).rounded(), by = ((s.rim ?? p.by) * u).rounded(), g = two ? ((s.layout == .stack ? s.seam ?? p.bg : s.gap) * u).rounded() : 0
+    if p.linked || s.rim != nil {
+        let same = s.layout == .stack && s.rim == nil && s.seam == nil      // the gap is the border's width too
+        let most = (same ? room / 3 : (room - g) / 2).rounded(.down)
+        if bx > most { bx = most; by = most; if same { g = most } }
     } else { by = min(by, ((room - g) / 2).rounded(.down)) }
     var out: [CGRect]
     if s.layout == .cutout {
@@ -121,7 +129,7 @@ func frames(_ s: Slide, _ p: Project, unit u: Double) -> [CGRect] {
         guard i < s.photos.count, let ph = s.photos[i] else { return r }
         let k = min(r.width / ph.w, r.height / ph.h)
         // same parity as the frame, so the photo is centred to the exact pixel
-        func fit(_ v: Double, _ full: Double) -> Double { full - 2 * ((full - v) / 2).rounded() }
+        func fit(_ v: Double, _ full: Double) -> Double { let x = full - 2 * ((full - v) / 2).rounded(); return x > 0 ? x : full.truncatingRemainder(dividingBy: 2) == 0 ? 2 : 1 }
         let w = fit(ph.w * k, r.width), h = fit(ph.h * k, r.height)
         return CGRect(x: r.minX + (r.width - w) / 2, y: r.minY + (r.height - h) / 2, width: w, height: h)
     }
@@ -145,15 +153,28 @@ func solid(_ i: CIImage) -> CIImage {
     i.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1.002)])
         .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: -8, y: -8, z: -8, w: 0), "inputMaxComponents": CIVector(x: 8, y: 8, z: 8, w: 1)])
 }
+/// Lays one picture over another the way the window does, so see-through words and soft edges export with the strength you saw.
+func lay(_ top: CIImage, over under: CIImage) -> CIImage {
+    let e = top.extent.intersection(under.extent); guard !e.isEmpty else { return under }
+    let t = top.cropped(to: e), plain = t.composited(over: under)
+    let soft = t.applyingFilter("CILinearToSRGBToneCurve").composited(over: under.cropped(to: e).applyingFilter("CILinearToSRGBToneCurve")).applyingFilter("CISRGBToneCurveToLinear")
+    // only where the top is partly see-through, so that every other pixel stays exactly as it was
+    func mask(_ k: Double, _ add: Double) -> CIImage { let z = CIVector(x: 0, y: 0, z: 0, w: 0)
+        return t.applyingFilter("CIColorMatrix", parameters: ["inputRVector": z, "inputGVector": z, "inputBVector": z, "inputAVector": CIVector(x: 0, y: 0, z: 0, w: k), "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: add)]).applyingFilter("CIColorClamp") }
+    let some = soft.applyingFilter("CIBlendWithAlphaMask", parameters: ["inputBackgroundImage": plain, "inputMaskImage": mask(500, 0)])
+    return some.applyingFilter("CIBlendWithAlphaMask", parameters: ["inputBackgroundImage": plain, "inputMaskImage": mask(-500, 500)]).cropped(to: e).composited(over: under)
+}
 func render(_ s: Slide, _ p: Project) throws -> [CGImage] {
     let u = Double(p.outW) / 1080, size = canvasSize(s, p, unit: u), full = CGRect(origin: .zero, size: size)
     var canvas = CIImage(color: CIColor(red: p.color[0], green: p.color[1], blue: p.color[2], colorSpace: sRGB)!).cropped(to: full)
     var shifts: [(Double, CGAffineTransform)?] = [], backdrop = canvas      // backdrop: the slide before any boxes
     let all = frames(s, p, unit: u)
     func flip(_ f: CGRect) -> CGRect { CGRect(x: f.minX, y: size.height - f.maxY, width: f.width, height: f.height) }
-    func write(_ behind: Bool) {
-        for w in s.texts where w.behind == behind { if let i = wordsImage(w, unit: u) { let r = flip(wordsRect(w, i, canvas: size))
-            canvas = CIImage(cgImage: i).transformed(by: .init(translationX: r.minX, y: r.minY)).cropped(to: full).composited(over: canvas) } }
+    func write(_ behind: Bool) throws {
+        for w in s.texts where w.behind == behind && !w.text.isEmpty {
+            guard let i = wordsImage(w, unit: u) else { throw Oops("The text “\(w.text.prefix(20))” is too big to export at this size. Make it smaller, or pick a smaller export size.") }
+            let r = flip(wordsRect(w, i, canvas: size))
+            canvas = lay(CIImage(cgImage: i).transformed(by: .init(translationX: r.minX, y: r.minY)).cropped(to: full), over: canvas) }
     }
     for (i, f) in all.enumerated() {
         guard i < s.photos.count, let ph = s.photos[i] else { shifts.append(nil); continue }
@@ -173,29 +194,31 @@ func render(_ s: Slide, _ p: Project) throws -> [CGImage] {
     func standing(_ i: Int, from: CIImage) throws -> CIImage? {
         guard let ph = s.photos[i], let (k, move) = shifts[i], let sub = try? frontSubject(ph, s) else { return nil }
         let l = CIFilter.lanczosScaleTransform()
-        l.inputImage = try edgeMask(ph.url, sub, trim: s.trimPx * u / k, soft: s.softPx * u / k); l.scale = Float(k); l.aspectRatio = 1
+        // the mask carries on past the photo's edges, as the photo does, so nothing shows through along them
+        let whole = CGRect(origin: .zero, size: sub.size)
+        l.inputImage = try edgeMask(ph.url, sub, trim: s.trimPx * u / k, soft: s.softPx * u / k, fixes: ph.fixes).composited(over: CIImage(color: .black).cropped(to: whole)).cropped(to: whole).clampedToExtent(); l.scale = Float(k); l.aspectRatio = 1
         let black = CIImage(color: .black).cropped(to: full)
-        let m = l.outputImage!.applyingFilter("CIColorClamp").transformed(by: move).cropped(to: flip(all[i])).composited(over: black)
-        return from.applyingFilter("CIBlendWithRedMask", parameters: ["inputBackgroundImage": CIImage.empty(), "inputMaskImage": m]).cropped(to: flip(all[i]))
+        let m = l.outputImage!.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 1.002, y: 0, z: 0, w: 0)]).applyingFilter("CIColorClamp").transformed(by: move).cropped(to: flip(all[i])).composited(over: black)
+        return solid(from.applyingFilter("CIBlendWithRedMask", parameters: ["inputBackgroundImage": CIImage.empty(), "inputMaskImage": m])).cropped(to: flip(all[i]))
     }
-    if s.subjectOver, let top = try standing(0, from: backdrop) { canvas = top.composited(over: canvas) }
+    if s.subjectOver, let top = try standing(0, from: backdrop) { canvas = lay(top, over: canvas) }
     let plain = canvas
-    write(true)
+    try write(true)
     for i in cellsBehindWords(s, p) {   // put each photo's subject back over the words, on exactly the same pixels
         guard var top = try standing(i, from: plain) else { continue }
         for b in boxesOn(i, s, all) { top = top.applyingFilter("CISourceOutCompositing", parameters: ["inputBackgroundImage": CIImage(color: .white).cropped(to: flip(b))]) }
-        canvas = top.composited(over: canvas)
+        canvas = lay(top, over: canvas)
     }
     if s.layout == .cutout, s.photos.count > 4, let ph = s.photos[4] {
-        let f = inner(s, p, unit: u), sub = try findSubject(ph.url, who: s.whom)
+        let f = inner(s, p, unit: u), sub = try cutSubject(ph, s)
         let (k, r) = subjectRect(ph, box: sub.box.size, stands: sub.standsOnEdge, in: f)
         let l = CIFilter.lanczosScaleTransform()
-        l.inputImage = try cutImage(ph.url, sub, trim: s.trimPx * u / k, soft: s.softPx * u / k).transformed(by: .init(translationX: -sub.box.minX, y: -sub.box.minY))
+        l.inputImage = try cutImage(ph.url, sub, trim: s.trimPx * u / k, soft: s.softPx * u / k, fixes: ph.fixes).transformed(by: .init(translationX: -sub.box.minX, y: -sub.box.minY))
         l.scale = Float(k); l.aspectRatio = 1
         let up = l.outputImage!.transformed(by: .init(translationX: r.minX.rounded(), y: (size.height - r.maxY).rounded()))
-        canvas = up.cropped(to: s.overlap ? full : CGRect(x: f.minX, y: size.height - f.maxY, width: f.width, height: f.height)).composited(over: canvas)
+        canvas = lay(up.cropped(to: s.overlap ? full : flip(f)), over: canvas)
     }
-    write(false)
+    try write(false)
     guard let cg = ci.createCGImage(canvas, from: full, format: .RGBA8, colorSpace: sRGB) else { throw Oops("Rendering failed") }
     if s.layout != .swipe { return [cg] }
     return [0, 1].map { cg.cropping(to: CGRect(x: $0 * p.outW, y: 0, width: p.outW, height: Int(size.height)))! }
@@ -214,17 +237,27 @@ func write(_ img: CGImage, to url: URL, _ p: Project, date: Date = Date()) throw
     CGImageDestinationAddImage(d, opaque(img), info as CFDictionary)
     guard CGImageDestinationFinalize(d) else { throw Oops("Cannot write \(url.lastPathComponent)") }
 }
+/// Each file is saved while the next slide renders. At most three finished pictures wait at once.
 func exportAll(_ p: Project, to dir: URL, progress: (Int) -> Void = { _ in }) throws -> [URL] {
-    var out: [URL] = []; let start = Date()
-    for (i, s) in p.slides.enumerated() {
-        progress(i)
-        try autoreleasepool {
-            for img in try render(s, p) {
-                let u = dir.appendingPathComponent(String(format: "%02d.%@", out.count + 1, p.png ? "png" : "jpg"))
-                try write(img, to: u, p, date: start.addingTimeInterval(Double(out.count))); out.append(u)
+    var out: [URL] = [], failed: Error?; let start = Date()
+    let saving = DispatchQueue(label: "saving", qos: .userInitiated), room = DispatchSemaphore(value: 3)
+    // found out before anything is written, rather than halfway through
+    for s in p.slides { for ph in s.photos.compactMap({ $0 }) where !FileManager.default.isReadableFile(atPath: ph.path) { throw Oops("\(ph.name) can't be opened. It may have been moved or renamed.") } }
+    do {
+        for (i, s) in p.slides.enumerated() {
+            progress(i)
+            try autoreleasepool {
+                for img in try render(s, p) {
+                    let u = dir.appendingPathComponent(String(format: "%02d.%@", out.count + 1, p.png ? "png" : "jpg")), date = start.addingTimeInterval(Double(out.count))
+                    guard !FileManager.default.fileExists(atPath: u.path) else { throw Oops("\(u.lastPathComponent) is already in that folder, and nothing is ever overwritten.") }
+                    out.append(u); room.wait()
+                    saving.async { defer { room.signal() }; if failed == nil { do { try autoreleasepool { try write(img, to: u, p, date: date) } } catch { failed = error } } }
+                }
             }
+            if i % 4 == 3, let e = saving.sync(execute: { failed }) { throw e }     // no point rendering the rest
         }
-    }
+    } catch { saving.sync {}; throw error }
+    if let e = saving.sync(execute: { failed }) { throw e }
     return out
 }
 
@@ -235,6 +268,18 @@ func loadPhoto(_ url: URL) -> Photo? {
           let w = d[kCGImagePropertyPixelWidth] as? Double, let h = d[kCGImagePropertyPixelHeight] as? Double else { return nil }
     let turned = ((d[kCGImagePropertyOrientation] as? Int) ?? 1) >= 5
     return Photo(path: url.path, w: turned ? h : w, h: turned ? w : h)
+}
+/// Where a missing photo is now, if only the ending of its name changed, as in .heic to .HIF. It must be the same size, so a different picture is never used.
+/// Each name is tried directly, because macOS lets the app open photos in folders it may not list.
+func renamed(_ ph: Photo) -> String? {
+    let fm = FileManager.default, base = ph.url.deletingPathExtension(), was = ph.url.pathExtension.lowercased(), all = [["HIF", "hif"], ["heic", "HEIC"], ["heif", "HEIF"]]
+    guard all.contains(where: { $0.contains(was) }), !fm.fileExists(atPath: ph.path) else { return nil }
+    let there = all.compactMap { $0.map { base.appendingPathExtension($0) }.first { fm.fileExists(atPath: $0.path) } }
+    guard there.count == 1, let new = loadPhoto(there[0]), new.w == ph.w, new.h == ph.h else { return nil }
+    return there[0].path
+}
+extension Project {
+    mutating func move(_ old: String, to new: String) { for i in slides.indices { for c in slides[i].photos.indices where slides[i].photos[c]?.path == old { slides[i].photos[c]!.path = new } } }
 }
 /// Changes whenever the file is saved again, so nothing old is reused.
 func saved(_ url: URL) -> Date? { (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
@@ -248,7 +293,7 @@ func shrink(_ g: CGImage, to most: Int) -> CGImage? {
     let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     c?.interpolationQuality = .high; c?.draw(g, in: CGRect(x: 0, y: 0, width: w, height: h)); return c?.makeImage()
 }
-/// Portraits get a slide each, landscapes pair up, a leftover landscape goes across two slides.
+/// Without a layout every photo gets its own slide: tall ones fill it, wide ones are shown whole with the same side borders.
 func arrange(_ photos: [Photo], as l: Layout?) -> [Slide] {
     if l == .boxes { return stride(from: 0, to: photos.count, by: 4).map { Slide(layout: .boxes, photos: boxCells(Array(photos[$0..<min($0 + 4, photos.count)]))) } }
     if let l, l.over > 0 { return stride(from: 0, to: photos.count, by: l.holds).map { a in Slide(layout: l, photos: (a..<a + l.holds).map { $0 < photos.count ? photos[$0] : nil }) } }
@@ -257,10 +302,10 @@ func arrange(_ photos: [Photo], as l: Layout?) -> [Slide] {
         if l == .swap {
             if let a = held { out[spot].photos = swapCells(a, ph); held = nil }
             else { held = ph; spot = out.count; out.append(Slide(layout: .swap, photos: swapCells(ph, nil))) }
-        } else if l == .stack || (l == nil && ph.landscape) {
+        } else if l == .stack {
             if let a = held { out[spot] = Slide(layout: .stack, photos: [a, ph]); held = nil }
-            else { held = ph; spot = out.count; out.append(Slide(layout: l == .stack ? .stack : .swipe, photos: l == .stack ? [ph, nil] : [ph])) }
-        } else { out.append(Slide(layout: l ?? .single, photos: [ph])) }
+            else { held = ph; spot = out.count; out.append(Slide(layout: .stack, photos: [ph, nil])) }
+        } else { out.append(Slide(layout: l ?? .single, photos: [ph], whole: l == nil && ph.fits)) }
     }
     return out
 }

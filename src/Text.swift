@@ -9,29 +9,63 @@ struct Words: Codable, Identifiable, Equatable {
     var x = 0.0, y = -0.5                   // centre, -1...1 across the slide
     var behind = true, vertical = false
     var spacing = 0.0, align = 1            // letter spacing in % of size; 0 left, 1 centre, 2 right
+    var lines: Double?                      // extra space between lines, in % of a line. Optional, so older posts still open
+    var lineGap: Double { get { lines ?? 0 } set { lines = newValue } }
 }
 private let textCache: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.totalCostLimit = 96_000_000; return c }()
 
 /// The words as a picture at exactly the size they are needed. The preview and the export both use this.
 func wordsImage(_ w: Words, unit u: Double) -> CGImage? {
     guard !w.text.isEmpty else { return nil }
-    let key = "\(w.text)|\(w.font)|\(w.size)|\(w.color)|\(w.alpha)|\(w.vertical)|\(w.spacing)|\(w.align)|\(u)" as NSString
+    let key = "\(w.text)|\(w.font)|\(w.size)|\(w.color)|\(w.alpha)|\(w.vertical)|\(w.spacing)|\(w.align)|\(w.lineGap)|\(u)" as NSString
     if let c = textCache.object(forKey: key) { return c }
     let size = max(1, w.size * u), para = NSMutableParagraphStyle()
     para.alignment = w.vertical || w.align == 1 ? .center : w.align == 0 ? .left : .right
     let str = w.vertical ? w.text.filter { !$0.isNewline }.map(String.init).joined(separator: "\n") : w.text
-    let a = NSAttributedString(string: str, attributes: [.font: NSFont(name: w.font, size: size) ?? .systemFont(ofSize: size, weight: .bold), .paragraphStyle: para,
-        .kern: w.vertical ? 0 : size * w.spacing / 100, .foregroundColor: NSColor(srgbRed: w.color[0], green: w.color[1], blue: w.color[2], alpha: w.alpha)])
+    let a = NSMutableAttributedString(string: str, attributes: [.font: NSFont(name: w.font, size: size) ?? .systemFont(ofSize: size, weight: .bold), .paragraphStyle: para,
+        .kern: w.vertical ? 0 : size * w.spacing / 100, .foregroundColor: NSColor(srgbRed: w.color[0], green: w.color[1], blue: w.color[2], alpha: 1)])
+    // Only the lines after the first move, so the words stay where they are and nothing is cut off at the top.
+    if w.lineGap != 0, let n = str.firstIndex(where: \.isNewline) {
+        let wide = para.mutableCopy() as! NSMutableParagraphStyle; wide.lineHeightMultiple = max(0.3, 1 + w.lineGap / 100)
+        a.addAttribute(.paragraphStyle, value: wide, range: NSRange(str.index(after: n)..<str.endIndex, in: str))
+    }
     let b = a.boundingRect(with: NSSize(width: 100_000, height: 100_000), options: [.usesLineFragmentOrigin, .usesFontLeading])
-    let pad = (size * 0.35).rounded(.up), pw = Int(b.width.rounded(.up) + pad * 2), ph = Int(b.height.rounded(.up) + pad * 2)
-    guard pw < 20_000, ph < 20_000, let c = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    // some script fonts reach far outside their own box
+    var out = 0.0
+    a.string.enumerateSubstrings(in: a.string.startIndex..., options: [.byLines, .substringNotRequired]) { _, r, _, _ in
+        let line = CTLineCreateWithAttributedString(a.attributedSubstring(from: NSRange(r, in: a.string))), g = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        if !g.isNull, !g.isInfinite { out = max(out, -g.minX, g.maxX - CTLineGetTypographicBounds(line, nil, nil, nil)) }
+    }
+    let pad = (size * 0.35).rounded(.up), side = max(pad, (out + 2).rounded(.up)), pw = Int(b.width.rounded(.up) + side * 2), ph = Int(b.height.rounded(.up) + pad * 2)
+    guard pw < 40_000, ph < 40_000, pw * ph < 160_000_000, let c = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
     c.setShouldSmoothFonts(false)
+    c.setAlpha(w.alpha); c.beginTransparencyLayer(auxiliaryInfo: nil)      // all at once, so emoji fade too and overlapping lines don't show
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
-    a.draw(with: NSRect(x: pad, y: pad, width: b.width.rounded(.up), height: b.height.rounded(.up)), options: [.usesLineFragmentOrigin, .usesFontLeading])
-    NSGraphicsContext.restoreGraphicsState()
+    a.draw(with: NSRect(x: side, y: pad, width: b.width.rounded(.up), height: b.height.rounded(.up)), options: [.usesLineFragmentOrigin, .usesFontLeading])
+    NSGraphicsContext.restoreGraphicsState(); c.endTransparencyLayer()
     guard let i = c.makeImage() else { return nil }
     textCache.setObject(i, forKey: key, cost: i.bytesPerRow * i.height); return i
 }
+/// How far the middle of the visible letters is from the middle of the picture, in its own pixels (right and down are positive).
+private let inkCache = NSCache<CGImage, NSValue>()
+func inkOffset(_ i: CGImage) -> CGPoint {
+    if let v = inkCache.object(forKey: i) { return v.pointValue }
+    let w = i.width, h = i.height; var a = [UInt8](repeating: 0, count: w * h)
+    guard let c = CGContext(data: &a, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return .zero }
+    c.draw(i, in: CGRect(x: 0, y: 0, width: w, height: h))
+    guard let most = a.max(), most > 0 else { return .zero }
+    var x0 = w, x1 = -1, y0 = h, y1 = -1
+    for y in 0..<h { for x in 0..<w where a[y * w + x] > most / 2 { x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = y } }
+    let p = CGPoint(x: Double(x0 + x1 + 1 - w) / 2, y: Double(y0 + y1 + 1 - h) / 2)
+    inkCache.setObject(NSValue(point: p), forKey: i); return p
+}
+/// Where `v` (-1...1 across the slide) lands: on the nearest centre line when it is within `reach`. Also says which line it caught.
+func snapped(_ v: Double, to lines: [Double], ink: Double, reach: Double) -> (v: Double, line: Double?) {
+    if let l = lines.min(by: { abs($0 - ink - v) < abs($1 - ink - v) }), abs(l - ink - v) < reach { return (l - ink, l) }
+    return (min(1.2, max(-1.2, v)), nil)
+}
+/// The lines words can catch: the slide's centre, and for a swipe pair the centre of each half too.
+func centreLines(_ s: Slide) -> [Double] { s.layout == .swipe ? [-0.5, 0, 0.5] : [0] }
 func wordsRect(_ w: Words, _ i: CGImage, canvas c: CGSize) -> CGRect {
     let s = CGSize(width: Double(i.width), height: Double(i.height))
     return CGRect(x: (c.width / 2 * (1 + w.x) - s.width / 2).rounded(), y: (c.height / 2 * (1 + w.y) - s.height / 2).rounded(), width: s.width, height: s.height)
@@ -44,6 +78,9 @@ func cellsBehindWords(_ s: Slide, _ p: Project) -> [Int] {
 }
 /// What stands in front of the words in one photo.
 func frontSubject(_ ph: Photo, _ s: Slide) throws -> Subject {
+    do { return try foundInFront(ph, s) } catch { if ph.painted { return try emptySubject(ph.url) }; throw error }
+}
+private func foundInFront(_ ph: Photo, _ s: Slide) throws -> Subject {
     switch s.frontMode {
     case "subject": return try findSubject(ph.url, who: 0)
     case "sky": return try findNotSky(ph.url, reach: s.skyReach)
@@ -55,11 +92,11 @@ func frontSubject(_ ph: Photo, _ s: Slide) throws -> Subject {
 }
 struct FrontPreview { let image: NSImage, box: CGRect, usedSky: Bool }   // box in photo pixels, top-left origin
 func frontPreview(_ ph: Photo, _ s: Slide, scale k: Double) throws -> FrontPreview {
-    let sub = try frontSubject(ph, s), z = min(1, 2200 / max(sub.box.width, sub.box.height))
-    let cut = try cutImage(ph.url, sub, trim: s.trimPx / k, soft: s.softPx / k).transformed(by: .init(translationX: -sub.box.minX, y: -sub.box.minY)).applyingFilter("CILanczosScaleTransform", parameters: ["inputScale": z])
-    let size = CGRect(x: 0, y: 0, width: (sub.box.width * z).rounded(.down), height: (sub.box.height * z).rounded(.down))
+    let sub = try frontSubject(ph, s), all = reach(sub, ph.fixes, soft: s.softPx / k), z = min(1, 2200 / max(all.width, all.height))
+    let cut = try cutImage(ph.url, sub, trim: s.trimPx / k, soft: s.softPx / k, fixes: ph.fixes).transformed(by: .init(translationX: -all.minX, y: -all.minY)).clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: ["inputScale": z])
+    let size = CGRect(x: 0, y: 0, width: (all.width * z).rounded(.down), height: (all.height * z).rounded(.down))
     guard let cg = ci.createCGImage(cut, from: size, format: .RGBA8, colorSpace: sRGB) else { throw Oops("Mask failed") }
-    return FrontPreview(image: NSImage(cgImage: cg, size: size.size), box: CGRect(x: sub.box.minX, y: sub.size.height - sub.box.maxY, width: sub.box.width, height: sub.box.height), usedSky: sub.isSky)
+    return FrontPreview(image: NSImage(cgImage: cg, size: size.size), box: CGRect(x: all.minX, y: sub.size.height - all.maxY, width: all.width, height: all.height), usedSky: sub.isSky)
 }
 
 // ---------- Fonts ----------
@@ -84,7 +121,7 @@ enum Fonts {
 
 // ---------- In the window ----------
 struct WordsLayer: View {
-    @EnvironmentObject var st: Store
+    @Environment(Store.self) var st
     let slide: Slide, behind: Bool, live: Bool, canvas: CGSize, u: Double
     var body: some View {
         // the open slide is drawn with as many pixels as a Retina screen shows, and no more
@@ -98,28 +135,45 @@ struct WordsLayer: View {
 }
 /// Invisible handles on top, so words can be dragged even when they sit behind someone.
 struct WordsHandles: View {
-    @EnvironmentObject var st: Store
+    @Environment(Store.self) var st
+    @GestureState var dragging = false      // resets itself even when a drag is cut short
     let slide: Slide, canvas: CGSize, u: Double
     var body: some View {
         ForEach(Array(slide.texts.enumerated()), id: \.element.id) { n, w in
             if let i = wordsImage(w, unit: 1) { let pad = w.size * 0.3, r = wordsRect(w, i, canvas: CGSize(width: canvas.width / u, height: canvas.height / u)).insetBy(dx: pad, dy: pad)
                 Color.clear.contentShape(Rectangle()).frame(width: max(8, r.width * u), height: max(8, r.height * u))
-                    .onHover { h in if st.hover?.0 != slide.id { if h { st.hover = (slide.id, [10 + n]) } } else if h { st.hover?.1.insert(10 + n) } else { st.hover?.1.remove(10 + n) } }
-                    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global).onChanged { g in
-                        let b = st.fromWords ?? w; st.fromWords = b
+                    .onHover { st.hover(slide.id, 10 + n, $0) }
+                    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global).updating($dragging) { _, d, _ in d = true }.onChanged { g in
+                        let b = st.fromWords.flatMap { $0.id == w.id ? $0 : nil } ?? w; st.fromWords = b
                         guard let k = st.index(slide.id), let j = st.p.slides[k].texts.firstIndex(where: { $0.id == w.id }) else { return }
-                        func snap(_ v: Double) -> Double { abs(v) < 0.012 ? 0 : min(1.2, max(-1.2, v)) }   // catches the exact centre
-                        st.p.slides[k].texts[j].x = snap(b.x + g.translation.width / (canvas.width / 2)); st.p.slides[k].texts[j].y = snap(b.y + g.translation.height / (canvas.height / 2))
-                    }.onEnded { _ in st.fromWords = nil })
+                        // catches a centre line within 7 points on screen; holding Command moves freely
+                        let hw = canvas.width / 2, hh = canvas.height / 2, ink = inkOffset(i), near = NSEvent.modifierFlags.contains(.command) ? 0.0 : 7.0
+                        let x = snapped(b.x + g.translation.width / hw, to: centreLines(slide), ink: ink.x * u / hw, reach: near / hw)
+                        let y = snapped(b.y + g.translation.height / hh, to: [0], ink: ink.y * u / hh, reach: near / hh)
+                        st.p.slides[k].texts[j].x = x.v; st.p.slides[k].texts[j].y = y.v
+                        st.guide(x.line, y.line)
+                    }.onEnded { _ in st.fromWords = nil; st.guide(nil, nil) })
                     .position(x: r.midX * u, y: r.midY * u) }
-        }
+        }.onChange(of: dragging) { _, on in if !on { st.fromWords = nil; st.guide(nil, nil) } }
     }
 }
+/// Lines shown only while dragged words sit exactly on a centre.
+struct Guides: View {
+    @Environment(Store.self) var st
+    let canvas: CGSize
+    var body: some View {
+        ZStack {
+            if let x = st.guides.x { line.frame(width: 1.5, height: canvas.height).position(x: canvas.width / 2 * (1 + x), y: canvas.height / 2).transition(.opacity) }
+            if let y = st.guides.y { line.frame(width: canvas.width, height: 1.5).position(x: canvas.width / 2, y: canvas.height / 2 * (1 + y)).transition(.opacity) }
+        }.frame(width: canvas.width, height: canvas.height).animation(.easeOut(duration: 0.15), value: st.guides).allowsHitTesting(false)
+    }
+    var line: some View { Rectangle().fill(Color(.sRGB, red: 1, green: 0.2, blue: 0.6).opacity(0.85)).shadow(color: .white.opacity(0.6), radius: 1) }
+}
 struct FrontLayer: View {
-    @EnvironmentObject var st: Store
+    @Environment(Store.self) var st
     let slide: Slide, i: Int, u: Double
     var body: some View {
-        let fr = frames(slide, st.p, unit: 1), f = fr[i]
+        let fr = frames(slide, st.look, unit: 1), f = fr[i]
         if let ph = slide.photos[i] {
             let key = Store.frontKey(ph, slide), pl = placement(ph, f)
             ZStack {
@@ -140,9 +194,10 @@ struct FrontLayer: View {
 let swatches: [[Double]] = [[1, 1, 1], [0, 0, 0], [0.96, 0.9, 0.78], [0.99, 0.82, 0.2], [0.98, 0.5, 0.15], [0.85, 0.12, 0.14], [0.96, 0.45, 0.65], [0.5, 0.3, 0.75], [0.15, 0.4, 0.85], [0.35, 0.75, 0.9], [0.15, 0.5, 0.3]]
 /// Every font drawn in its own style. Pointing at one shows it on the slide; only a click keeps it.
 struct FontList: View {
-    @EnvironmentObject var st: Store
+    @Environment(Store.self) var st
     @Binding var w: Words
     var body: some View {
+        @Bindable var st = st
         let now = Fonts.family(w.font), find = st.fontSearch.trimmingCharacters(in: .whitespaces)
         func some(_ a: [String]) -> [String] { find.isEmpty ? a : a.filter { $0.localizedCaseInsensitiveContains(find) } }
         let both = some(Fonts.split.both), latin = some(Fonts.split.latin)
@@ -172,44 +227,67 @@ struct FontList: View {
     }
 }
 struct WordsPanel: View {
-    @EnvironmentObject var st: Store
+    @Environment(Store.self) var st
     @Binding var s: Slide
     var body: some View {
         Section("Text") {
             Button("Add text") { var w = Words(); if let l = s.texts.last { w = l; w.id = UUID(); w.y = min(0.8, l.y + 0.3) }; s.texts.append(w) }
             if s.subjectOver || s.texts.contains(where: \.behind) && s.layout != .cutout {
-                let cells = Array(Set(cellsBehindWords(s, st.p) + (s.subjectOver ? [0] : []))).sorted()
+                let cells = Array(Set(cellsBehindWords(s, st.look) + (s.subjectOver ? [0] : []))).sorted()
                 Picker(s.subjectOver ? "Stands in front" : "In front of the text", selection: $s.frontMode) { if !s.subjectOver { Text("Automatic").tag("auto") }; Text("The subject").tag("subject"); Text("All but the sky").tag("sky") }
-                ForEach(cells, id: \.self) { i in if let ph = s.photos[i] { let k = Store.frontKey(ph, s)
+                ForEach(cells, id: \.self) { i in if let ph = s.photo(i) { let k = Store.frontKey(ph, s)
                     if let e = st.frontErrors[k] { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-                    else if st.fronts[k] == nil { Text("Finding the subject…").foregroundStyle(.secondary) } } }
-                if s.frontMode == "sky" || cells.contains(where: { i in s.photos[i].flatMap { st.fronts[Store.frontKey($0, s)]?.usedSky } ?? false }) {
-                    Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = $0 / 100 }), range: 0...100, unit: "%", step: 5, normal: 40) }
-                Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0)
+                    else if st.fronts[k] == nil { Text("Finding the subject…").foregroundStyle(.secondary) }
+                    Button(cells.count > 1 ? "Fix mask by hand, \(ph.name)…" : "Fix mask by hand…") { st.paint(s.id, i) } } }
+                if s.frontMode == "sky" || cells.contains(where: { i in s.photo(i).flatMap { st.fronts[Store.frontKey($0, s)]?.usedSky } ?? false }) {
+                    Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = $0 / 100 }), range: 0...100, unit: "%", step: 5, normal: 40, quick: true) }
+                Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2, quick: true); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0, quick: true)
             }
         }
-        ForEach($s.texts) { $w in
-            Section {
-                TextField("Text", text: $w.text, axis: .vertical).labelsHidden().lineLimit(1...4)
-                Toggle("Behind the subject", isOn: $w.behind)
-                LabeledContent("Font") {
-                    Button { st.fontSearch = ""; st.fontsFor = w.id } label: { HStack(spacing: 5) { Text(Fonts.family(w.font)).lineLimit(1); Image(systemName: "chevron.up.chevron.down").imageScale(.small) } }
-                        .popover(isPresented: Binding(get: { st.fontsFor == w.id }, set: { if !$0 { st.closeFonts() } }), arrowEdge: .bottom) { FontList(w: $w).environmentObject(st) }
-                }
-                let m = Fonts.members(Fonts.family(w.font))
-                if m.count > 1 { Picker("Style", selection: $w.font) { ForEach(m, id: \.ps) { Text($0.name).tag($0.ps) } } }
-                Knob(title: "Size", v: $w.size, range: 20...900, normal: 170)
-                ColorPicker("Colour", selection: Binding(get: { Color(.sRGB, red: w.color[0], green: w.color[1], blue: w.color[2]) },
-                    set: { if let c = NSColor($0).usingColorSpace(.sRGB) { w.color = [c.redComponent, c.greenComponent, c.blueComponent].map { min(1, max(0, $0)) } } }), supportsOpacity: false)
-                HStack(spacing: 5) { ForEach(swatches, id: \.self) { c in
-                    Button { w.color = c } label: { Circle().fill(Color(.sRGB, red: c[0], green: c[1], blue: c[2])).overlay(Circle().stroke(.gray.opacity(0.6))).frame(width: 17, height: 17) }.buttonStyle(.plain) } }
-                Knob(title: "Opacity", v: Binding(get: { w.alpha * 100 }, set: { w.alpha = $0 / 100 }), range: 5...100, unit: "%", normal: 100)
-                Toggle("Vertical", isOn: $w.vertical)
-                if !w.vertical { Knob(title: "Letter spacing", v: $w.spacing, range: -20...100, unit: "%", normal: 0)
-                    if w.text.contains("\n") { Picker("Align", selection: $w.align) { Text("Left").tag(0); Text("Centre").tag(1); Text("Right").tag(2) } } }
-                HStack { Button("Centre across") { w.x = 0 }; Button("Remove", role: .destructive) { let id = w.id; s.texts.removeAll { $0.id == id } } }
-            } header: { Text(w.text.isEmpty ? "Empty text" : w.text).lineLimit(1) }
+        ForEach(s.texts) { t in     // by identity, because a control may ask once more after its text is removed
+            WordsRow(shown: t, s: $s, w: Binding(get: { s.texts.first { $0.id == t.id } ?? t }, set: { v in if let j = s.texts.firstIndex(where: { $0.id == t.id }) { s.texts[j] = v } })).equatable()
         }
+    }
+}
+/// Rebuilt only when its own text changes, not whenever the border or a photo does.
+struct WordsRow: View, Equatable {
+    static func == (a: Self, b: Self) -> Bool { a.shown == b.shown }
+    @Environment(Store.self) var st
+    let shown: Words
+    @Binding var s: Slide
+    @Binding var w: Words
+    var body: some View {
+        Section {
+            // a text editor, so Return always starts a new line, and confirms the characters when typing Chinese
+            TextEditor(text: Binding(get: { w.text }, set: { w.text = $0.replacingOccurrences(of: "\t", with: " ") })).font(.body).scrollContentBackground(.hidden)
+                .frame(height: Double(min(6, max(2, w.text.components(separatedBy: "\n").count))) * 17 + 6).padding(4)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6)).accessibilityLabel("Text")
+            if !w.vertical {
+                Picker("Align lines", selection: $w.align) {
+                    Image(systemName: "text.alignleft").accessibilityLabel("Left").tag(0)
+                    Image(systemName: "text.aligncenter").accessibilityLabel("Centre").tag(1)
+                    Image(systemName: "text.alignright").accessibilityLabel("Right").tag(2)
+                }.pickerStyle(.segmented).disabled(!w.text.contains("\n")).help(w.text.contains("\n") ? "Line up the left edges, middles or right edges" : "Press Return in the text to add a second line")
+            }
+            Toggle("Behind the subject", isOn: $w.behind)
+            LabeledContent("Font") {
+                Button { st.fontSearch = ""; st.fontsFor = w.id } label: { HStack(spacing: 5) { Text(Fonts.family(w.font)).lineLimit(1); Image(systemName: "chevron.up.chevron.down").imageScale(.small) } }
+                    .popover(isPresented: Binding(get: { st.fontsFor == w.id }, set: { if !$0 { st.closeFonts() } }), arrowEdge: .bottom) { FontList(w: $w).environment(st) }
+            }
+            let m = Fonts.members(Fonts.family(w.font))
+            if m.count > 1 { Picker("Style", selection: $w.font) { ForEach(m, id: \.ps) { Text($0.name).tag($0.ps) } } }
+            Knob(title: "Size", v: $w.size, range: 20...900, normal: 170, quick: true)
+            ColorPicker("Colour", selection: Binding(get: { Color(.sRGB, red: w.color[0], green: w.color[1], blue: w.color[2]) },
+                set: { if let c = NSColor($0).usingColorSpace(.sRGB) { w.color = [c.redComponent, c.greenComponent, c.blueComponent].map { min(1, max(0, $0)) } } }), supportsOpacity: false)
+            HStack(spacing: 5) { ForEach(swatches, id: \.self) { c in
+                Button { w.color = c } label: { Circle().fill(Color(.sRGB, red: c[0], green: c[1], blue: c[2])).overlay(Circle().stroke(.gray.opacity(0.6))).frame(width: 17, height: 17) }.buttonStyle(.plain) } }
+            Knob(title: "Opacity", v: Binding(get: { w.alpha * 100 }, set: { w.alpha = $0 / 100 }), range: 5...100, unit: "%", normal: 100, quick: true)
+            Toggle("Vertical", isOn: $w.vertical)
+            if !w.vertical { Knob(title: "Letter spacing", v: $w.spacing, range: -20...100, unit: "%", normal: 0, quick: true) }
+                Knob(title: w.vertical ? "Letter spacing" : "Line spacing", v: $w.lineGap, range: -50...150, unit: "%", normal: 0, quick: true)
+                    .disabled(!w.vertical && !w.text.contains("\n")).help(w.vertical || w.text.contains("\n") ? "" : "Press Return in the text to add a second line")
+            HStack { Button("Centre across") { w.x = wordsImage(w, unit: 1).map { -inkOffset($0).x / (canvasSize(s, st.look, unit: 1).width / 2) } ?? 0 }; Button("Remove", role: .destructive) { let id = w.id; s.texts.removeAll { $0.id == id } } }
+        } header: { Text(w.text.isEmpty ? "Empty text" : w.text).lineLimit(1) }
     }
 }
 
@@ -220,7 +298,7 @@ let builtIn = [Preset(name: "Instagram 3:4, tallest", ratioH: 1440, outW: 1080, 
                Preset(name: "Instagram Story 9:16", ratioH: 1920, outW: 1080, png: false, quality: 1), Preset(name: "Archive 3:4, large lossless", ratioH: 1440, outW: 3240, png: true, quality: 1)]
 let shapes: [(Int, String)] = [(1440, "3:4"), (1350, "4:5"), (1080, "Square 1:1"), (566, "Landscape 1.91:1"), (1920, "Story 9:16")]
 struct ExportSheet: View {
-    @EnvironmentObject var st: Store
+    @Environment(Store.self) var st
     var body: some View {
         VStack(spacing: 0) {
             if let b = st.busy { Spacer(); ProgressView(); Text(b).padding(.top, 10); Spacer() }
@@ -244,7 +322,8 @@ struct ExportSheet: View {
         }.padding(.horizontal, 24)
     }
     var options: some View {
-            Form {
+            @Bindable var st = st
+            return Form {
                 Section {
                     Picker("Preset", selection: Binding(get: { st.current?.name ?? "" }, set: { n in if let q = (builtIn + st.presets).first(where: { $0.name == n }) { st.apply(q) } })) {
                         if st.current == nil { Text("Custom").tag("") }
@@ -257,7 +336,8 @@ struct ExportSheet: View {
                     Picker("Shape", selection: $st.p.ratioH) { ForEach(shapes, id: \.0) { Text($0.1).tag($0.0) } }
                     Picker("Width", selection: $st.p.outW) { Text("1080, Instagram's maximum").tag(1080); Text("2160").tag(2160); Text("3240").tag(3240) }
                     Picker("Format", selection: $st.p.png) { Text("JPEG").tag(false); Text("PNG, lossless").tag(true) }
-                    if !st.p.png { Knob(title: "JPEG quality", v: Binding(get: { st.p.quality * 100 }, set: { st.p.quality = $0 / 100 }), range: 60...100, unit: "%", normal: 100) }
+                    if !st.p.png { Knob(title: "JPEG quality", v: Binding(get: { st.p.quality * 100 }, set: { st.p.quality = $0 / 100 }), range: 60...100, unit: "%", normal: 100)
+                        if st.p.quality < 0.995 { Text("Below 100%, fine colour detail is halved to save space.").font(.callout).foregroundStyle(.secondary) } }
                     Picker("Slides", selection: $st.onlyThis) { Text("All").tag(false); Text("Only the selected one").tag(true) }
                     let n = st.onlyThis ? (st.index(st.sel).map { st.p.slides[$0].layout.outputs } ?? 0) : st.outputs
                     LabeledContent("Result", value: "\(n) \(n == 1 ? "file" : "files"), \(st.p.outW) × \(st.p.ratioH * st.p.outW / 1080) pixels, sRGB")

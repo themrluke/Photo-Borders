@@ -16,22 +16,25 @@ Original photos are only read, never changed.
 
 ## How to use it
 
-1. **Add photos.** Drop them on the window or click **Add photos**. "Arrange automatically" gives portraits a slide each and stacks landscapes in twos; the other choices in that menu pick one layout for everything. Use HEIC, JPEG or similar files, not RAF.
+1. **Add photos.** Drop them on the window or click **Add photos**. Each photo gets its own slide: tall photos fill it, and wide ones are shown whole with the same side borders. The other choices in the **Add photos** menu pick a different layout. Use HEIC, JPEG or similar files, not RAF.
 2. **Choose a layout.** Click a slide on the left, then pick its **Layout** on the right. Drag slides in the list to reorder them. Press Delete to remove one.
-3. **Position each photo.** Drag it to move it, and scroll or pinch to zoom. Double-click to reset it. A warning appears if you zoom past full resolution.
+3. **Position each photo.** Drag it to move it, and scroll or pinch to zoom. Double-click to reset it. A warning appears if you zoom past full resolution. To swap a photo, point at it and click **Replace**, or drop a new one on it. Right-click for more. A photo renamed from `.heic` to `.HIF`, or the other way, is found again by itself.
 4. **Set the border.** Change **Width** and **Colour** on the right. This applies to every slide. Turn off **Same width everywhere** to set the sides, top and bottom, and middle gap separately.
+   To give one slide a different border, or none, move **Border width** under **This slide**. That slide then ignores the shared border and is marked in the slide list. The small arrow makes it follow the shared border again. Stacked photos also have their own **Gap between photos**.
 5. **Export.** Click **Export**, choose a preset, then pick a folder. It starts in the last one you used. The slides are saved there in a new folder, numbered in posting order.
 6. **Post.** When the export finishes, click **AirDrop all** on the same page and pick your iPhone. Then add the slides to Instagram in number order.
 
 To set an exact value, click the number above a slider, type, and press Return. The small arrow next to each slider puts it back to its default. For the gap between halves or cut-out backgrounds, that is the border width.
 
-Your post is saved as you work and comes back when you reopen the app. **New post** clears it, but does not touch your photos or exports.
+Your post is saved as you work and comes back when you reopen the app. **New post** clears it and leaves one empty slide, but does not touch your photos or exports. **Undo** (Command-Z) and **Redo** (Shift-Command-Z) cover everything, including New post, until you quit.
 
 ### Text
 
-Click **Add text**, type in English or Chinese, and drag it into place. Choose its font, size, colour, opacity and spacing on the right, or turn on **Vertical**.
+Click **Add text**, type in English or Chinese, and drag it into place. It snaps to the centre, and a pink line shows when it has; hold Command to move it freely. Choose its font, size, colour, opacity and spacing on the right, or turn on **Vertical**.
 
 You do not need a grid or a cut-out layout for this. It works on a single photo.
+
+Press Return for a new line, then use the three **Align lines** buttons to line it up left, centre or right, and **Line spacing** to move the lines closer or further apart.
 
 Click **Font** to see every font drawn in its own style. Point at one to try it on the slide, and click to keep it.
 
@@ -40,9 +43,13 @@ Text starts **behind the subject**; turn that off to put it in front. If the wro
 - **The subject:** a person, vehicle or object.
 - **All but the sky:** best for buildings and skylines. Lower **Sky reach** if parts of a building are treated as sky.
 
+### Fixing a mask by hand
+
+Click **Fix mask by hand** in the text or subject settings. Pink is the part that stays in front. Paint to add to it, or choose **Remove** to take parts away; holding Option swaps the two. Scroll to move around the photo and pinch to zoom, which also makes the brush finer. **Clear all** goes back to the mask the app found. If the app finds no subject, you can paint one from nothing.
+
 ### Cut-out on a grid
 
-Choose **Add photos > Cut-out on a grid**. Pick four background photos, then the photo with the subject. The subject is cut out automatically. Drag it to move it, and use **Size**, **Trim edge** and **Soften edge** to adjust it. For a difficult subject, use a transparent PNG made in another app instead.
+Choose **Add photos > Cut-out on a grid**. Pick four background photos, then the photo with the subject. The subject is cut out automatically. Drag it to move it, and use **Size**, **Trim edge** and **Soften edge** to adjust it. For a difficult subject, fix the mask by hand, or use a transparent PNG made in another app.
 
 ### Swapped centres
 
@@ -95,3 +102,7 @@ The current post and saved presets are kept in `~/Library/Application Support/Ph
 
 - Thin details against the sky, such as masts and scaffolding, can be lost or keep a pale edge.
 - In "all but the sky" mode, pale walls or roads can be mistaken for sky.
+
+## Tests
+
+`./tests/run.sh` builds the app's code with the tests and runs them, using made-up pictures only. GitHub runs them on every push to `main` and every pull request.

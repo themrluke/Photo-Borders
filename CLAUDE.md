@@ -9,6 +9,7 @@ A native Mac app that makes bordered Instagram posts from full-size photos. See 
 - Never commit photos or example pictures. `Examples/` and the built app are in `.gitignore`.
 - Borders must be exactly even. Cropping and zooming must never change them. A swipe pair has no border at the join.
 - Text goes behind the subject by default.
+- Exporting never overwrites a file. A photo that can't be opened is reported before anything is saved.
 - Old saved posts must still open, so new saved fields need to be optional.
 
 ## Build and install
@@ -25,14 +26,9 @@ The app's program is `Photo Borders.app/Contents/MacOS/PhotoBorders`.
 - Make a project file from photos: `PhotoBorders --arrange project.json photo1 photo2 ...`
 - Save a picture of the window: `open -n --env "PB_SNAP=project.json|picture.png" "Photo Borders.app"`
 
-The test programs used so far were temporary and are not in this repository. They checked that:
+Run `./tests/run.sh` after every change. It takes about a minute, opens a window briefly, uses only made-up pictures and never touches the saved post. `./tests/run.sh window` runs only the window test. GitHub runs the same script (`.github/workflows/tests.yml`). Add a test for each new feature and each bug fixed.
 
-- every border pixel is right, and the two swipe halves join exactly
-- text with zero opacity leaves the photo unchanged (within 1/255)
-- all five shapes at all three widths export at the right size
-- photos, boxes, cut-outs and text can be dragged
-- switching layouts never loses a photo
-- each slider's reset button works
+It does not cover real photos, subject detection, or dragging with a real pointer. Check those by hand.
 
 Look at the exported pictures as well as running checks.
 
@@ -52,22 +48,41 @@ Look at the exported pictures as well as running checks.
 
 - A font being pointed at lives in `Store.tryFont` and is only drawn. Never write it into the post, or it would be saved and exported.
 - While a slider's number is being typed, `Typing` handles Return and Escape itself, so they don't also press the export page's buttons.
+- Words snap by their visible letters (`inkOffset`), not by their picture, which has uneven padding.
+- When testing drags, build with `-O` and start each step after the last one finishes. Fixed timers got ahead of the screen and looked like lost drags.
+
+- Never index `st.p.slides[i]` inside a control's binding. A control can ask once more after its slide is gone, and that crashed New post. Use `st.slide(_:)`, `photo(_:)` and `edit(_:)`.
+- Loose words after a command are treated by macOS as files to open, and then no window appears. Give test settings as environment variables.
+- Undo stores whole posts. Call `st.step()` before a separate action, or changes less than 0.6 seconds apart become one step.
+- Brush strokes are saved on the photo and laid over the found mask. The subject's own box still sets a cut-out's size, so painting never moves it.
+
+- A slide's own border is `Slide.rim` and its own stacked gap is `Slide.seam`. Nil means it follows the post.
+- See-through text is blended in sRGB by `lay`, the way the window shows it. Only partly see-through pixels go that way, or the rest would shift by a level.
+- Undo does nothing while the mouse button is down, so tests that use it must wait for the button.
+- macOS lets the app open photos in a OneDrive folder but not list the folder, while the command line can do both. Test file features by opening the app itself. `renamed()` tries the possible names directly for this reason.
+- Sliders marked `quick` redraw only themselves and the slide until they are let go (`Store.sliding`). `WordsRow` is rebuilt only when its own text changes.
+- Trim, Soften and Sky reach start a new mask at once, and only the newest setting is worked out while one is busy. Other changes wait 0.25 seconds.
+- Never use the previews embedded in HEIC files: on macOS 27.3.1 they came out black or empty for X100VI photos. The photos themselves are fine.
 
 ## Keep it light
 
+- `Store` is `@Observable`, so a view redraws only for what it reads. Read `st.look` for border settings and `st.panel` in the controls, not `st.p`, or every drag redraws them. `st.now` reads without watching.
+- The app scene must not watch the store: that rebuilt the window and menus on every change.
+- "No subject found" is remembered, and New post frees all masks.
 - Idle use should stay at about 0% of a processor core: no timers, polling or background work while nothing changes.
 - The slide list uses 640 px pictures. Only the 8 most recently used photos keep a large preview, and deleted photos are released.
 - Core Image and Vision already use the GPU and Neural Engine. Export time is mostly opening HEIC files: rendering several slides at once only cut 2.8 s to 2.4 s for 13 pictures, so it stays one at a time.
-- After the first mask is shown, a new one is worked out only when movement stops for 0.25 seconds.
+- After the first mask is shown, zooming works out a new one only when movement stops for 0.25 seconds.
 - The post is saved 0.6 seconds after the last change. A save file that cannot be read is kept as a copy, never overwritten.
 
 ## Known weak spots
 
 - Thin masts and scaffolding against the sky are lost or keep a pale edge.
 - In "all but the sky" mode, pale walls and roads can be mistaken for sky.
+- The sky mask often leaves a band of sky above the horizon or some clouds in front of the text, and can find "sky" in a dark tunnel. Seen in several of 36 real photos at the default reach.
 - Loose, flyaway hair has not been tested.
 - Not tested: a real Instagram upload, AirDrop through to a phone, and pinch or scroll zoom.
 
 ## Ideas discussed, not built
 
-- Click to add or remove objects from a mask, using a model such as SAM 2, with a small brush for fixes. It needs an extra download.
+- Click to add or remove whole objects from a mask, using a model such as SAM 2. It needs an extra download. The brush for small fixes is built.
