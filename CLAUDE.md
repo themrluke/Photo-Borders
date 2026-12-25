@@ -43,6 +43,7 @@ Look at the exported pictures as well as running checks.
 - Apple's subject detector works on a small copy of about 512 px. The app runs it twice, on the whole photo and then on just the subject, and refines the edge against the full-size photo.
 - The detector finds no subject in skylines, so there is a separate sky mask. Its detection size is 900 px on purpose: 1600 px let the sky leak into towers. The default sky reach is 0.4, because 0.5 ate into grey towers.
 - For text behind a subject, scale only the mask and reuse the photo pixels already rendered. Scaling a cut-out separately changed the edges.
+- A file picker cannot open at a Finder tag or a smart folder. The app opens it at a folder of links to the red-tagged photos (`Red photos` in the saved data folder), rebuilt on each click, and always loads the originals.
 
 ## Known weak spots
 
