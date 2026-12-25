@@ -127,14 +127,10 @@ final class Store: ObservableObject {
     }
     func pick(_ l: Layout?) { if let u = choose(many: true) { add(u, as: l) } }
     func choose(many: Bool, _ note: String = "") -> [URL]? {
-        let red = RedPhotos.refresh(), o = NSOpenPanel()
-        o.message = [note, red > 0 ? "Showing your \(red) red-tagged \(red == 1 ? "photo" : "photos"). Use the sidebar to pick from anywhere else." : ""].filter { !$0.isEmpty }.joined(separator: ". ")
-        o.allowsMultipleSelection = many; o.canChooseDirectories = false
-        if red > 0 { o.directoryURL = RedPhotos.folder }
-        o.delegate = photosOnly     // decides what can be picked, because a type filter may not see through the links
-        return o.runModal() == .OK ? o.urls.map(RedPhotos.original) : nil
+        let o = NSOpenPanel(); o.message = note; o.allowsMultipleSelection = many; o.canChooseDirectories = false
+        o.allowedContentTypes = [.heic, .heif, .jpeg, .png, .tiff] + [UTType(filenameExtension: "hif")].compactMap { $0 }
+        return o.runModal() == .OK ? o.urls : nil
     }
-    private let photosOnly = PhotosOnly()
     func replace(_ slide: UUID, _ cell: Int, _ url: URL) {
         guard Self.images([url]).count == 1 else { message = "Pick a HEIC, JPEG, PNG or TIFF, not a RAF file."; return }
         queue.addOperation { let ph = loadPhoto(url); DispatchQueue.main.async {
@@ -191,31 +187,6 @@ final class Store: ObservableObject {
             self.courier.send(files)
         }
     }
-}
-final class PhotosOnly: NSObject, NSOpenSavePanelDelegate {
-    func panel(_ s: Any, shouldEnable u: URL) -> Bool { u.hasDirectoryPath || (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true || Store.images([u]).count == 1 }
-}
-/// A folder of links to every photo with Finder's Red tag, because a file picker can't be opened at a tag.
-/// It only ever holds links. The app is given the original photos, never the links.
-enum RedPhotos {
-    static let folder = Store.file.deletingLastPathComponent().appendingPathComponent("Red photos")
-    static func tagged() -> [URL] {
-        let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind"); p.arguments = ["-0", "kMDItemUserTags == \"Red\""]; p.standardOutput = out; p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return [] }
-        let d = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
-        return Store.images(d.split(separator: 0).map { URL(fileURLWithPath: String(decoding: $0, as: UTF8.self)) })
-    }
-    static func refresh() -> Int { link(tagged(), in: folder) }
-    static func link(_ photos: [URL], in dir: URL) -> Int {
-        let fm = FileManager.default; try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        for u in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where (try? fm.destinationOfSymbolicLink(atPath: u.path)) != nil { try? fm.removeItem(at: u) }
-        var n = 0
-        for u in photos { var to = dir.appendingPathComponent(u.lastPathComponent), k = 2     // the same name can be in two folders
-            while (try? fm.destinationOfSymbolicLink(atPath: to.path)) != nil { to = dir.appendingPathComponent("\(u.deletingPathExtension().lastPathComponent) - \(k).\(u.pathExtension)"); k += 1 }
-            if (try? fm.createSymbolicLink(at: to, withDestinationURL: u)) != nil { n += 1 } }
-        return n
-    }
-    static func original(_ u: URL) -> URL { (try? FileManager.default.destinationOfSymbolicLink(atPath: u.path)).map { URL(fileURLWithPath: $0) } ?? u }
 }
 /// Holds on to the AirDrop window's service until it is finished, and reports problems.
 final class Courier: NSObject, NSSharingServiceDelegate {

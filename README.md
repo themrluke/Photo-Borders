@@ -16,7 +16,7 @@ Original photos are only read, never changed.
 
 ## How to use it
 
-1. **Add photos.** Drop them on the window or click **Add photos**. "Arrange automatically" gives portraits a slide each and stacks landscapes in twos; the other choices in that menu pick one layout for everything. Use HEIC, JPEG or similar files, not RAF. The picker opens at every photo with Finder's **Red** tag, wherever it is stored. Use the sidebar to pick from elsewhere.
+1. **Add photos.** Drop them on the window or click **Add photos**. "Arrange automatically" gives portraits a slide each and stacks landscapes in twos; the other choices in that menu pick one layout for everything. Use HEIC, JPEG or similar files, not RAF.
 2. **Choose a layout.** Click a slide on the left, then pick its **Layout** on the right. Drag slides in the list to reorder them. Press Delete to remove one.
 3. **Position each photo.** Drag it to move it, and scroll or pinch to zoom. Double-click to reset it. A warning appears if you zoom past full resolution.
 4. **Set the border.** Change **Width** and **Colour** on the right. This applies to every slide. Turn off **Same width everywhere** to set the sides, top and bottom, and middle gap separately.
