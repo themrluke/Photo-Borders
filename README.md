@@ -7,6 +7,7 @@ App to easily edit photo style and export for instagram carousel in maximum qual
 ## What it does
 
 - **Layouts:** one photo, two stacked, one photo across two swipeable slides, swapped centres, boxes with four photos, two or three boxes on a background photo, or a 2x2 grid, with or without a cut-out subject on top.
+- **Photo size:** on slides with one photo, two stacked or a swipe pair, choose anything from the whole photo to filling the slide. In between, the frame grows and the photo's sides are cropped, while the borders beside it stay as they are. Zoom changes what is inside the frame.
 - **Full screen:** click the two arrows beside Export, or press Shift-Command-F, to fill the whole display, beside the notch too. Push the pointer to the top for the menu bar. Escape goes back.
 - **Borders:** adjustable width and colour. Cropping and zooming never change the border.
 - **Text:** English or Chinese, any installed font, in front of or behind the subject.

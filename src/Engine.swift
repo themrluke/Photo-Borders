@@ -29,6 +29,12 @@ struct Slide: Codable, Identifiable, Equatable {
     func photo(_ i: Int) -> Photo? { photos.indices.contains(i) ? photos[i] : nil }
     mutating func edit(_ i: Int, _ c: (inout Photo) -> Void) { if var ph = photo(i) { c(&ph); photos[i] = ph } }
     var id = UUID(); var layout: Layout; var photos: [Photo?]; var whole = false
+    // How far a whole photo's frame has grown from showing all of it (0) towards filling its space (1). Nil is 0. Unused when `whole` is off.
+    var grow: Double?
+    var frameSize: Double { get { whole ? grow ?? 0 : 1 }
+        set { let v = min(1, max(0, newValue)); whole = v < 1; grow = v > 0 && v < 1 ? v : nil } }
+    var uncropped: Bool { get { frameSize == 0 } set { frameSize = newValue ? 0 : 1 } }
+    var canResize: Bool { [.single, .stack, .swipe].contains(layout) }
     // Layouts with boxes only. Optional, so posts saved by older versions still open. Pixels on a 1080-wide slide.
     var boxW: Double?, boxH: Double?, split: Double?
     var bw: Double { get { boxW ?? layout.box.w } set { boxW = newValue } }
@@ -133,10 +139,11 @@ func frames(_ s: Slide, _ p: Project, unit u: Double) -> [CGRect] {
     guard s.whole else { return out }
     return out.enumerated().map { i, r in
         guard i < s.photos.count, let ph = s.photos[i] else { return r }
-        let k = min(r.width / ph.w, r.height / ph.h)
+        let k = min(r.width / ph.w, r.height / ph.h), more = s.frameSize
+        func grown(_ v: Double, _ full: Double) -> Double { v + (full - v) * more }
         // same parity as the frame, so the photo is centred to the exact pixel
         func fit(_ v: Double, _ full: Double) -> Double { let x = full - 2 * ((full - v) / 2).rounded(); return x > 0 ? x : full.truncatingRemainder(dividingBy: 2) == 0 ? 2 : 1 }
-        let w = fit(ph.w * k, r.width), h = fit(ph.h * k, r.height)
+        let w = fit(grown(ph.w * k, r.width), r.width), h = fit(grown(ph.h * k, r.height), r.height)
         return CGRect(x: r.minX + (r.width - w) / 2, y: r.minY + (r.height - h) / 2, width: w, height: h)
     }
 }

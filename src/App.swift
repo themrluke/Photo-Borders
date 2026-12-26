@@ -272,7 +272,7 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
     @ObservationIgnored private var frontWanted: [String: (String, Photo, Slide, Double)] = [:]
     @ObservationIgnored private var frontBusy: Set<String> = []
     static func frontKey(_ ph: Photo, _ s: Slide) -> String { "\(s.id)|\(ph.id)|\(ph.path)|\(s.frontMode)" }
-    static func frontStyle(_ ph: Photo, _ s: Slide) -> String { strokes(ph) + "\(s.skyReach)|" + (s.trimStep == 0 && s.softStep == 0 ? "plain" : "\(s.trimStep)|\(s.softStep)|\((log2(ph.zoom) * 2).rounded())") }
+    static func frontStyle(_ ph: Photo, _ s: Slide) -> String { strokes(ph) + "\(s.skyReach)|" + (s.trimStep == 0 && s.softStep == 0 ? "plain" : "\(s.trimStep)|\(s.softStep)|\((log2(ph.zoom) * 2).rounded())|\((s.frameSize * 4).rounded())") }
     func needFront(_ ph: Photo, _ s: Slide, _ k: Double) {
         let key = Self.frontKey(ph, s), style = Self.frontStyle(ph, s)
         guard frontWanted[key]?.0 != style else { return }
@@ -358,7 +358,7 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
             guard let i = self.index(slide), self.p.slides[i].photos.indices.contains(cell) else { return }      // the slide has gone since
             self.step()
             self.failed.remove(ph.path)
-            if self.p.slides[i].layout == .single, self.p.slides[i].photos[cell] == nil { self.p.slides[i].whole = ph.fits }
+            if self.p.slides[i].layout == .single, self.p.slides[i].photos[cell] == nil { self.p.slides[i].uncropped = ph.fits }
             self.p.slides[i].photos[cell] = ph
             if self.p.slides[i].layout == .swap { self.p.slides[i].photos[partner[cell]] = Photo(path: ph.path, w: ph.w, h: ph.h) }
             self.sel = slide; self.need(ph.path, large: true) } }
@@ -774,7 +774,11 @@ struct Inspector: View {
                 Section("This slide") {
                     Picker("Layout", selection: Binding(get: { one.wrappedValue.layout }, set: { if let k = st.index(one.wrappedValue.id) { st.setLayout(k, $0) } })) { ForEach(Layout.allCases, id: \.self) { Text($0.title).tag($0) } }
                     if one.wrappedValue.layout == .cutout { Toggle("Subject on top", isOn: Binding(get: { one.wrappedValue.subject }, set: { st.step(); one.wrappedValue.subject = $0 })).help("Cuts a person or subject out of another photo and lays them over the grid") }
-                    if ![.swap, .boxes, .over2, .over3, .cutout].contains(one.wrappedValue.layout) { Toggle("Show whole photo, no crop", isOn: one.whole) }
+                    if one.wrappedValue.canResize {
+                        Toggle("Show whole photo, no crop", isOn: Binding(get: { one.wrappedValue.uncropped }, set: { st.step(); one.wrappedValue.uncropped = $0 }))
+                        Knob(title: "Photo size", v: Binding(get: { one.wrappedValue.frameSize * 100 }, set: { one.wrappedValue.frameSize = $0 / 100 }), range: 0...100, unit: "%", normal: one.wrappedValue.layout == .single && one.wrappedValue.photo(0)?.fits == true ? 0 : 100)
+                            .help("0% shows the whole photo and 100% fills the slide. In between, the frame grows and the photo's sides are cropped. Zoom changes what is inside the frame.")
+                    }
                     Knob(title: "Border width", v: Binding(get: { one.wrappedValue.rim ?? st.now.side }, set: { if one.wrappedValue.rim != nil || $0 != st.now.side || !st.now.linked { one.wrappedValue.rim = $0 } }), range: 0...200, normal: st.panel.side,
                          own: one.wrappedValue.rim != nil, follow: { one.wrappedValue.rim = nil })
                     if one.wrappedValue.layout == .stack {

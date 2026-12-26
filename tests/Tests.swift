@@ -41,7 +41,7 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
     }
 
     static func main() throws {
-        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try turning(); try text(); saving(); try renaming(); posts(); undoing(); try grid(); try brush(); try exporting(); try found() }
+        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try turning(); try text(); saving(); try renaming(); posts(); undoing(); try sizes(); try grid(); try brush(); try exporting(); try found() }
         WindowTest.main()       // ends by calling finish()
     }
     static func finish() -> Never { print(failures == 0 ? "All tests passed" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1) }
@@ -227,6 +227,27 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
             st.newPost(); st.p.side = 31; st.setLayout(0, l); let a = st.p.slides[0].gap; st.newPost(); st.put([slide(l)])
             check("\(l): the gap starts at the border width", a == 31 && st.p.slides[0].gap == 31, "\(a), \(st.p.slides[0].gap)")
         }
+    }
+
+    static func sizes() throws {
+        var p = Project(); p.side = 24; let wide = fresh(solidPhotos[0]), tall = Photo(path: solidPhotos[1].path, w: 1000, h: 2000)
+        func at(_ v: Double, _ ph: Photo, _ l: Layout = .single, _ u: Double = 1) -> CGRect { var s = Slide(layout: l, photos: [ph, ph]); s.photos = Array(s.photos.prefix(l.holds)); s.frameSize = v; return frames(s, p, unit: u)[0] }
+        check("photo size runs from the whole photo to filling the slide", at(0, wide).size == CGSize(width: 1032, height: 688) && at(0.5, wide).size == CGSize(width: 1032, height: 1040) && at(1, wide).size == CGSize(width: 1032, height: 1392), "\(at(0.5, wide))")
+        var uneven = 0, last = 0.0, back = 0
+        for l in [Layout.single, .stack, .swipe] { for ph in [wide, tall] { for u in [1.0, 2, 3] { last = 0; for v in stride(from: 0.0, through: 1, by: 0.01) {
+            var s = Slide(layout: l, photos: Array([ph, ph].prefix(l.holds))); let c = canvasSize(s, p, unit: u); s.frameSize = v; let f = frames(s, p, unit: u), all = f.reduce(CGRect.null) { $0.union($1) }
+            if all.minX != c.width - all.maxX || all.minY != c.height - all.maxY || all.minX < 24 * u || f.contains(where: { $0 != $0.integral }) { uneven += 1 }
+            if f[0].width * f[0].height < last { back += 1 }; last = f[0].width * f[0].height
+        } } } }
+        check("borders stay even at every photo size", uneven == 0, "\(uneven)"); check("and the photo only ever grows", back == 0, "\(back)")
+        var s = Slide(layout: .single, photos: [wide]); s.photos[0]!.zoom = 2; s.photos[0]!.cx = 0.5; let before = s.photos; s.frameSize = 0.4
+        check("changing the size leaves zoom and position alone", s.photos == before && !s.uncropped)
+        check("the size is saved", try JSONDecoder().decode(Slide.self, from: JSONEncoder().encode(s)).frameSize == 0.4)
+        s.uncropped = true; check("the switch goes to the whole photo", s.whole && s.grow == nil); s.uncropped = false; check("and to filling the slide", !s.whole && s.grow == nil && s.frameSize == 1)
+        let plain = Slide(layout: .single, photos: [wide], whole: true); check("older slides look the same and save nothing extra", try plain.uncropped && !String(decoding: JSONEncoder().encode(plain), as: UTF8.self).contains("grow"))
+        s.frameSize = 0.5; s.photos = [wide]; let q = pixels(try render(s, p)[0]), f = frames(s, p, unit: 1)[0]; var wrong = 0
+        for y in 0..<1440 { for x in 0..<1080 { let e: [UInt8] = f.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) ? flat[0] : [255, 255, 255], k = (y * 1080 + x) * 4; if q[k] != e[0] || q[k + 1] != e[1] || q[k + 2] != e[2] { wrong += 1 } } }
+        check("and exports exactly that frame", wrong == 0, "\(wrong)")
     }
 
     static func grid() throws {
@@ -428,6 +449,7 @@ struct WindowTest: App {
             show(l); steps.append { st.newPost() }; steps.append { st.undo() }; steps.append { st.undo() }; steps.append { st.redo() }
             show(l); steps.append { let s = st.p.slides[2]; st.clear(s.id, 0); st.over = .init(slide: s.id, cell: 0); st.dropping = st.over }; steps.append { st.dropping = nil }
             show(l); steps.append { let s = st.p.slides[2]; st.over = .init(slide: s.id, cell: 0); st.aim(s.id, 0, true) }; steps.append { st.aim(st.p.slides[2].id, 0, false); st.over = nil }
+            for v in [0, 0.3, 0.7, 1, 0.5] { steps.append { st.p.slides[2].frameSize = v } }; steps.append { st.p.slides[2].uncropped = true }
             for m in Layout.allCases { show(l); steps.append { st.setLayout(2, m) } }
             if l == .cutout { for on in [false, true, false, true] { show(l); steps.append { st.p.slides[2].subject = on } } }
         }
