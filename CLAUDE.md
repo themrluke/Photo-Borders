@@ -65,6 +65,7 @@ Look at the exported pictures as well as running checks.
 - A slide's own border is `Slide.rim` and its own stacked gap is `Slide.seam`. Nil means it follows the post.
 - See-through text is blended in sRGB by `lay`, the way the window shows it. Only partly see-through pixels go that way, or the rest would shift by a level.
 - Undo and Redo in the Edit menu are macOS's own items. `UndoItems` answers `undo:`, `redo:` and `validateMenuItem:` for our window and its sheets. Don't replace them with SwiftUI buttons (never noticed when there was something to undo, so Command-Z did nothing) or add items by hand (SwiftUI rebuilds the menu and drops them). SwiftUI's window ignores a replaced `undoManager`. Click tests need their window in front, or plain clicks are ignored.
+- AirDrop must be attached to the export page, not the main window, or it opens behind the page and the button seems dead (`Courier.front`).
 - Undo does nothing while the mouse button is down, so tests that use it must wait for the button.
 - macOS lets the app open photos in a OneDrive folder but not list the folder, while the command line can do both. Test file features by opening the app itself. `renamed()` tries the possible names directly for this reason.
 - Every slider redraws only itself and the open slide until it is let go (`Store.sliding`). The slide list follows `calm`, which waits too. A slider whose value can change elsewhere needs `watch`. `WordsRow` is rebuilt only when its own text changes.

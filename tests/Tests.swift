@@ -41,7 +41,7 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
     }
 
     static func main() throws {
-        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try turning(); try text(); saving(); try renaming(); posts(); undoing(); selecting(); try sizes(); try grid(); try brush(); try exporting(); try found() }
+        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try turning(); try text(); saving(); try renaming(); posts(); undoing(); selecting(); airdropPlace(); try sizes(); try grid(); try brush(); try exporting(); try found() }
         WindowTest.main()       // ends by calling finish()
     }
     static func finish() -> Never { print(failures == 0 ? "All tests passed" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1) }
@@ -227,6 +227,12 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
             st.newPost(); st.p.side = 31; st.setLayout(0, l); let a = st.p.slides[0].gap; st.newPost(); st.put([slide(l)])
             check("\(l): the gap starts at the border width", a == 31 && st.p.slides[0].gap == 31, "\(a), \(st.p.slides[0].gap)")
         }
+    }
+
+    static func airdropPlace() {
+        func window() -> NSWindow { let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false); w.isReleasedWhenClosed = false; return w }
+        let w = window(), page = window(); check("AirDrop opens on the window", Courier.front(w) === w)
+        w.beginSheet(page); check("AirDrop opens in front of the export page", Courier.front(w) === page); w.endSheet(page); w.close()
     }
 
     static func selecting() {

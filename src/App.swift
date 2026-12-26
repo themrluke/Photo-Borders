@@ -464,7 +464,9 @@ final class Courier: NSObject, NSSharingServiceDelegate {
         service = nil; let e = error as NSError
         if !(e.domain == NSCocoaErrorDomain && e.code == NSUserCancelledError) { failed("AirDrop didn't finish. \(error.localizedDescription)") }
     }
-    func sharingService(_ s: NSSharingService, sourceWindowForShareItems items: [Any], sharingContentScope scope: UnsafeMutablePointer<NSSharingService.SharingContentScope>) -> NSWindow? { NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible } }
+    func sharingService(_ s: NSSharingService, sourceWindowForShareItems items: [Any], sharingContentScope scope: UnsafeMutablePointer<NSSharingService.SharingContentScope>) -> NSWindow? { Self.front(NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible }) }
+    /// The page on top of a window. Attached to the window itself, AirDrop opened behind the export page, out of sight.
+    static func front(_ w: NSWindow?) -> NSWindow? { var w = w; while let s = w?.attachedSheet { w = s }; return w }
 }
 
 // One photo inside its frame. Panning and zooming never touch the frame, so the border stays put.
