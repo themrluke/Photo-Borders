@@ -41,7 +41,7 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
     }
 
     static func main() throws {
-        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try turning(); try text(); saving(); try renaming(); posts(); undoing(); try sizes(); try grid(); try brush(); try exporting(); try found() }
+        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try turning(); try text(); saving(); try renaming(); posts(); undoing(); selecting(); try sizes(); try grid(); try brush(); try exporting(); try found() }
         WindowTest.main()       // ends by calling finish()
     }
     static func finish() -> Never { print(failures == 0 ? "All tests passed" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1) }
@@ -227,6 +227,26 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
             st.newPost(); st.p.side = 31; st.setLayout(0, l); let a = st.p.slides[0].gap; st.newPost(); st.put([slide(l)])
             check("\(l): the gap starts at the border width", a == 31 && st.p.slides[0].gap == 31, "\(a), \(st.p.slides[0].gap)")
         }
+    }
+
+    static func selecting() {
+        let st = Store(); st.newPost(); st.put(arrange((0..<8).map { fresh(solidPhotos[$0 % 4]) }, as: nil))
+        let id = st.p.slides.map(\.id); func some(_ i: Int...) -> Set<UUID> { Set(i.map { id[$0] }) }
+        check("a new post has its first slide open and selected", st.sel == id[0] && st.picked == some(0))
+        st.select(some(2)); check("a click selects only that slide", st.sel == id[2] && st.picked == some(2))
+        st.select(some(2, 3, 4, 5)); check("Shift-click selects a run and opens the one clicked", st.sel == id[5] && st.picked == some(2, 3, 4, 5))
+        st.select(some(2, 3)); check("a shorter run opens its near end", st.sel == id[3] && st.picked == some(2, 3))
+        st.select(some(2, 3, 7)); check("Command-click adds one", st.sel == id[7] && st.picked == some(2, 3, 7))
+        st.select(some(2, 7)); check("and takes one away without changing the open slide", st.sel == id[7] && st.picked == some(2, 7))
+        st.select([]); check("a click on the empty part keeps only the open slide", st.sel == id[7] && st.picked == some(7))
+        st.select(Set(id), all: true); check("Select All leaves the open slide open", st.sel == id[7] && st.picked.count == 8)
+        st.select(some(1)); st.select(some(1, 4, 6)); let before = st.p.slides
+        check("the selected slides export in order", st.chosen.map(\.id) == [id[1], id[4], id[6]])
+        st.remove(st.picked); check("deleting removes them all and opens the next one", st.p.slides.map(\.id) == [0, 2, 3, 5, 7].map { id[$0] } && st.sel == id[7] && st.picked == some(7))
+        st.undo(); check("one undo brings them all back", st.p.slides == before && st.picked.count == 1 && st.index(st.sel) != nil)
+        st.select(some(5)); st.select(some(5, 6)); st.remove(id[0]); check("deleting another slide keeps the selection", st.picked == some(5, 6) && st.sel == id[6])
+        st.select(Set(st.p.slides.map(\.id)), all: true); st.remove(st.picked); check("deleting every slide leaves an empty one", st.isBlank && st.picked == [st.p.slides[0].id])
+        st.undo(); check("which undo reverses too", st.p.slides.count == 7)
     }
 
     static func sizes() throws {
@@ -450,6 +470,14 @@ struct WindowTest: App {
             show(l); steps.append { let s = st.p.slides[2]; st.clear(s.id, 0); st.over = .init(slide: s.id, cell: 0); st.dropping = st.over }; steps.append { st.dropping = nil }
             show(l); steps.append { let s = st.p.slides[2]; st.over = .init(slide: s.id, cell: 0); st.aim(s.id, 0, true) }; steps.append { st.aim(st.p.slides[2].id, 0, false); st.over = nil }
             for v in [0, 0.3, 0.7, 1, 0.5] { steps.append { st.p.slides[2].frameSize = v } }; steps.append { st.p.slides[2].uncropped = true }
+            show(l); steps.append { st.select(Set(st.p.slides.map(\.id)), all: true) }; steps.append { st.remove(Set(st.p.slides.prefix(2).map(\.id))) }
+            if l == .single { steps.append {
+                let w = NSWindow(), z = Selector(("undo:")), y = Selector(("redo:")); w.identifier = NSUserInterfaceItemIdentifier("main"); UndoItems.connect(st)
+                func on() -> [Bool] { [z, y].map { (w as NSMenuItemValidation).validateMenuItem(NSMenuItem(title: "", action: $0, keyEquivalent: "")) } }
+                let n = st.p.slides.count, first = on(); w.perform(z, with: nil); let then = on(), back = st.p.slides.count; w.perform(y, with: nil)
+                check("the menu's Undo and Redo follow what can be undone", first == [true, false] && then[1] && back > n && st.p.slides.count == n, "\(first), \(then), \(n), \(back)")
+            } }
+            steps.append { st.undo() }
             for m in Layout.allCases { show(l); steps.append { st.setLayout(2, m) } }
             if l == .cutout { for on in [false, true, false, true] { show(l); steps.append { st.p.slides[2].subject = on } } }
         }

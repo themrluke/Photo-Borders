@@ -339,8 +339,8 @@ struct ExportSheet: View {
                     Picker("Format", selection: $st.p.png) { Text("JPEG").tag(false); Text("PNG, lossless").tag(true) }
                     if !st.p.png { Knob(title: "JPEG quality", v: Binding(get: { st.p.quality * 100 }, set: { st.p.quality = $0 / 100 }), range: 60...100, unit: "%", normal: 100)
                         if st.p.quality < 0.995 { Text("Below 100%, fine colour detail is halved to save space.").font(.callout).foregroundStyle(.secondary) } }
-                    Picker("Slides", selection: $st.onlyThis) { Text("All").tag(false); Text("Only the selected one").tag(true) }
-                    let n = st.onlyThis ? (st.index(st.sel).map { st.p.slides[$0].layout.outputs } ?? 0) : st.outputs
+                    Picker("Slides", selection: $st.onlyThis) { Text("All").tag(false); Text(st.picked.count > 1 ? "Only the \(st.picked.count) selected" : "Only the selected one").tag(true) }
+                    let n = st.onlyThis ? st.chosen.reduce(0) { $0 + $1.layout.outputs } : st.outputs
                     LabeledContent("Result", value: "\(n) \(n == 1 ? "file" : "files"), \(st.p.outW) × \(st.p.ratioH * st.p.outW / 1080) pixels, sRGB")
                     if st.p.outW > 1080 { Text("Good for keeping or printing. Instagram shrinks anything wider than 1080 itself.").font(.callout).foregroundStyle(.secondary) }
                     if st.p.ratioH == 1920 { Text("For Stories. Instagram crops this shape in a normal post.").font(.callout).foregroundStyle(.secondary) }

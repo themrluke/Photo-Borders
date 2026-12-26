@@ -47,7 +47,22 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
                 if abs(was.turn - a) < 0.05 { self.levelNote = (ph.id, "This photo is already level.") }
                 else { self.step(); self.p.slides[i].edit(cell) { $0.turn = a }; self.step(); self.panel = self.now } } } }
     }
-    var sel: UUID?
+    /// The open slide. Opening another one selects only that one.
+    var sel: UUID? { didSet { if sel != oldValue || !picked.contains(where: { $0 == sel }) { picked = Set([sel].compactMap { $0 }) } } }
+    /// Every slide selected in the list. The open one is always among them.
+    private(set) var picked: Set<UUID> = []
+    var chosen: [Slide] { p.slides.filter { picked.contains($0.id) } }
+    /// A new selection from the list. The slide just clicked opens; `all` is Select All, which leaves the open one as it is.
+    func select(_ new: Set<UUID>, all: Bool = false) {
+        let ids = p.slides.map(\.id), new = new.intersection(ids), at = index(sel) ?? 0
+        guard !new.isEmpty else { if let sel { picked = [sel] }; return }      // a click on the empty part keeps the open slide
+        func away(_ id: UUID) -> Int { abs((ids.firstIndex(of: id) ?? 0) - at) }
+        let added = ids.filter { new.contains($0) && !picked.contains($0) }, keep = sel.map(new.contains) ?? false
+        if new.count == 1 { sel = new.first }
+        else if !added.isEmpty, !(all && keep) { sel = added.max { away($0) < away($1) } }
+        else if !keep { sel = ids.filter(new.contains).min { away($0) < away($1) } }
+        if picked != new { picked = new }
+    }
     var previews: [String: NSImage] = [:]
     var thumbs: [String: NSImage] = [:]
     @ObservationIgnored private var recent: [String] = []
@@ -93,12 +108,18 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
             undos.append(old); if undos.count > 200 { undos.removeFirst(); floor.undo = max(0, floor.undo - 1) } }
         newStep = false; lastChange = Date(); redos = []; floor.redo = 0
     }
+    /// The field a number or a name is being typed in, which has its own undo.
+    private var typed: NSTextView? { (NSApp?.keyWindow?.firstResponder as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil } }
+    /// Whether Undo, or Redo, has anything to do right now.
+    func can(back: Bool) -> Bool {
+        if let t = typed { return (back ? t.undoManager?.canUndo : t.undoManager?.canRedo) ?? false }
+        return (back ? canUndo : canRedo) && !exporting && !asking
+    }
     func undo() { go(back: true) }
     func redo() { go(back: false) }
     private func go(back: Bool) {
-        if let t = NSApp?.keyWindow?.firstResponder as? NSTextView, t.isFieldEditor {      // a number or a name is being typed
-            if let m = t.undoManager { if back { if m.canUndo { m.undo() } } else if m.canRedo { m.redo() } }; return }
-        guard back ? canUndo : canRedo, !exporting, !asking, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+        if let t = typed { if let m = t.undoManager, can(back: back) { if back { m.undo() } else { m.redo() } }; return }
+        guard can(back: back), NSEvent.pressedMouseButtons & 1 == 0 else { return }
         let old = p, new = back ? undos.removeLast() : redos.removeLast()
         if back { redos.append(old) } else { undos.append(old) }
         closeFonts(); from = nil; fromWords = nil
@@ -121,6 +142,7 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
             message = "Your last post could not be read, so this one starts empty. The old file was kept next to the app's saved data."
         }
         if p.slides.isEmpty { p.slides = [Self.blank()]; sel = p.slides[0].id }
+        picked = Set([sel].compactMap { $0 })
         undos = []; newStep = true; can(); timer?.invalidate(); timer = nil     // opening a post is not a change
         clicks = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in self?.newStep = true; if self?.sliding == true { self?.sliding = false }; return e }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
@@ -145,10 +167,15 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
         step(); let s = Self.blank(); closeFonts(); p.slides = [s]; sel = s.id
         previews = [:]; thumbs = [:]; failed = []; recent = []; clearCuts(); cutQueue.addOperation { Masks.clear(); ci.clearCaches() }; save()
     }
-    func remove(_ id: UUID) {
-        guard let i = index(id) else { return }
-        step(); var q = p.slides; q.remove(at: i); if q.isEmpty { q = [Self.blank()] }
-        if sel == id || !q.contains(where: { $0.id == sel }) { sel = q[min(i, q.count - 1)].id }; p.slides = q
+    func remove(_ id: UUID) { remove([id]) }
+    /// Deletes slides together, as one step to undo.
+    func remove(_ ids: Set<UUID>) {
+        let old = p.slides; var q = old.filter { !ids.contains($0.id) }; guard q.count < old.count else { return }
+        step(); if q.isEmpty { q = [Self.blank()] }
+        if !q.contains(where: { $0.id == sel }) {       // the next slide along opens, or the last one
+            let i = index(sel) ?? 0; sel = (old[i...].first { !ids.contains($0.id) } ?? q[q.count - 1]).id
+        } else { picked.subtract(ids) }
+        p.slides = q
     }
     /// Adds slides at the end, or in place of the empty first slide. Words already typed there move to the first new slide.
     func put(_ new: [Slide]) {
@@ -401,7 +428,7 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
     func quitWhenDone(_ f: @escaping () -> Void) { whenDone = f }
     func export() {
         problem = nil
-        var q = p; if onlyThis { guard let i = index(sel) else { problem = "Pick a slide first."; return }; q.slides = [p.slides[i]] }
+        var q = p; if onlyThis { q.slides = chosen; if q.slides.isEmpty { problem = "Pick a slide first."; return } }
         if q.slides.contains(where: { $0.photos.contains { $0 == nil } }) { problem = "One slide has an empty space. Drop a photo into it or change its layout first."; return }
         let o = NSOpenPanel(); o.canChooseDirectories = true; o.canChooseFiles = false; o.canCreateDirectories = true; o.prompt = "Export here"
         o.message = "A new folder of numbered slides will be made inside the folder you pick."
@@ -855,15 +882,17 @@ struct SlideList: View {
     var body: some View {
         @Bindable var st = st
             VStack(spacing: 0) {
-                List(selection: Binding(get: { st.sel }, set: { if let n = $0 { st.sel = n } })) {     // a click on the empty part changes nothing
-                 
+                List(selection: Binding(get: { st.picked }, set: { st.select($0, all: NSApp.currentEvent.map { $0.type == .keyDown && $0.modifierFlags.contains(.command) } ?? false) })) {
                     ForEach(st.p.slides) { s in
                         SlideView(slide: s, live: false).allowsHitTesting(false).frame(height: 118).padding(.vertical, 4)
                             .overlay(alignment: .topTrailing) { if s.rim != nil { Image(systemName: "square.dashed").imageScale(.small).fontWeight(.semibold).foregroundStyle(.tint).padding(3).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4)).padding(.top, 4).help("Has its own border").accessibilityLabel("Has its own border") } }
                             .tag(s.id)
-                            .contextMenu { Button("Delete slide") { st.remove(s.id) } }
                     }.onMove { st.p.slides.move(fromOffsets: $0, toOffset: $1) }
-                }.onDeleteCommand { if let s = st.sel { st.remove(s) } }
+                }.onDeleteCommand { st.remove(st.picked) }
+                .contextMenu(forSelectionType: UUID.self) { ids in if !ids.isEmpty { Button(ids.count > 1 ? "Delete \(ids.count) slides" : "Delete slide") { st.remove(ids) } } }
+                if st.picked.count > 1 {
+                    HStack { Text("\(st.picked.count) selected"); Spacer(); Button("Delete") { st.remove(st.picked) }.help("Delete the selected slides. Undo brings them back.") }.font(.callout).padding(.horizontal, 12).padding(.top, 8)
+                }
                 Text(st.outputs > 20 ? "\(st.outputs) slides. Instagram allows 20." : "\(st.outputs) of 20 slides").font(.callout)
                     .foregroundStyle(st.outputs > 20 ? .red : .secondary).padding(8)
             }
@@ -920,8 +949,39 @@ struct ExportButton: View {
         Button("Export") { st.openExport() }.disabled(st.isBlank || st.busy != nil || st.painting != nil).keyboardShortcut("e")
     }
 }
+/// Connects macOS's own Undo and Redo menu items to the post. They ask the window what is possible when the menu opens or a shortcut is pressed, and grey themselves to match.
+/// SwiftUI creates the window, so these three methods are replaced here rather than in a window class of our own. While something is typed in a field, the field's own undo is used.
+enum UndoItems {
+    private static var store: Store?
+    private static func post(_ w: NSWindow) -> Store? {
+        guard !(w is NSPanel), (w.sheetParent ?? w).identifier?.rawValue.hasPrefix("main") ?? false, !((w.firstResponder as? NSTextView)?.isFieldEditor ?? false) else { return nil }
+        return store
+    }
+    static func connect(_ st: Store) {
+        let first = store == nil; store = st; guard first else { return }
+        let undo = Selector(("undo:")), redo = Selector(("redo:"))
+        for (sel, back) in [(undo, true), (redo, false)] {
+            guard let m = class_getInstanceMethod(NSWindow.self, sel) else { continue }
+            typealias F = @convention(c) (NSWindow, Selector, Any?) -> Void
+            let old = unsafeBitCast(method_getImplementation(m), to: F.self)
+            let new: @convention(block) (NSWindow, Any?) -> Void = { w, s in
+                guard let st = post(w) else { old(w, sel, s); return }
+                if back { st.undo() } else { st.redo() }
+            }
+            method_setImplementation(m, imp_implementationWithBlock(new))
+        }
+        let sel = #selector(NSMenuItemValidation.validateMenuItem(_:)); guard let m = class_getInstanceMethod(NSWindow.self, sel) else { return }
+        typealias V = @convention(c) (NSWindow, Selector, NSMenuItem) -> Bool
+        let old = unsafeBitCast(method_getImplementation(m), to: V.self)
+        let new: @convention(block) (NSWindow, NSMenuItem) -> Bool = { w, i in
+            guard i.action == undo || i.action == redo, let st = post(w) else { return old(w, sel, i) }
+            i.title = i.action == undo ? "Undo" : "Redo"; return st.can(back: i.action == undo)      // a field may have left "Undo Typing"
+        }
+        method_setImplementation(m, imp_implementationWithBlock(new))
+    }
+}
 final class Delegate: NSObject, NSApplicationDelegate {
-    var st: Store?
+    var st: Store? { didSet { if let st { UndoItems.connect(st) } } }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
         guard let st, st.working else { return .terminateNow }      // finish writing the pictures first
@@ -941,16 +1001,7 @@ struct BordersApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var d
     static let store = Store(open: snap.map { URL(fileURLWithPath: $0[0]) })      // not watched here: every change would rebuild the window and the menus
     var st: Store { Self.store }
-    var body: some Scene { Window("Photo Borders", id: "main") { Main().environment(st).onAppear { d.st = st } }.defaultSize(width: 1280, height: 820)
-        .commands { CommandGroup(replacing: .undoRedo) {
-            UndoMenu(st: st) } } }
-}
-struct UndoMenu: View {
-    let st: Store
-    var body: some View {
-        Button("Undo") { st.undo() }.keyboardShortcut("z").disabled(!st.canUndo)
-        Button("Redo") { st.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!st.canRedo)
-    }
+    var body: some Scene { Window("Photo Borders", id: "main") { Main().environment(st).onAppear { d.st = st } }.defaultSize(width: 1280, height: 820) }
 }
 @main enum Entry {
     static func main() throws {

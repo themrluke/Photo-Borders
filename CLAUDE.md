@@ -61,8 +61,10 @@ Look at the exported pictures as well as running checks.
 
 - The 2x2 grid is saved as `cutout`, its first name. It has a subject when `photos` holds a fifth space, which every post from before the switch has, so those keep theirs. Without one, the photo waits in `Slide.parked`.
 - `Slide.frameSize` runs from 0 (whole photo) to 1 (fills its space) and is saved as `whole` and `grow`. It changes the frame, never the photo's zoom.
+- `Store.sel` is the open slide and `Store.picked` is everything selected in the list. Setting `sel` to another slide selects only that one; the list goes through `select(_:all:)`.
 - A slide's own border is `Slide.rim` and its own stacked gap is `Slide.seam`. Nil means it follows the post.
 - See-through text is blended in sRGB by `lay`, the way the window shows it. Only partly see-through pixels go that way, or the rest would shift by a level.
+- Undo and Redo in the Edit menu are macOS's own items. `UndoItems` answers `undo:`, `redo:` and `validateMenuItem:` for our window and its sheets. Don't replace them with SwiftUI buttons (never noticed when there was something to undo, so Command-Z did nothing) or add items by hand (SwiftUI rebuilds the menu and drops them). SwiftUI's window ignores a replaced `undoManager`. Click tests need their window in front, or plain clicks are ignored.
 - Undo does nothing while the mouse button is down, so tests that use it must wait for the button.
 - macOS lets the app open photos in a OneDrive folder but not list the folder, while the command line can do both. Test file features by opening the app itself. `renamed()` tries the possible names directly for this reason.
 - Every slider redraws only itself and the open slide until it is let go (`Store.sliding`). The slide list follows `calm`, which waits too. A slider whose value can change elsewhere needs `watch`. `WordsRow` is rebuilt only when its own text changes.
