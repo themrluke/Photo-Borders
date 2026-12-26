@@ -46,7 +46,7 @@ Text starts **behind the subject**; turn that off to put it in front. If the wro
 
 ### Fixing a mask by hand
 
-Click **Fix mask by hand** in the text or subject settings. Pink is the part that stays in front. Paint to add to it, or choose **Remove** to take parts away; holding Option swaps the two. Scroll to move around the photo and pinch to zoom, which also makes the brush finer. **Clear all** goes back to the mask the app found. If the app finds no subject, you can paint one from nothing.
+Click **Fix mask by hand** in the text or subject settings. Pink is the part that stays in front. Paint to add to it, or choose **Remove** to take parts away; holding Option swaps the two. **Feather** sets how softly the brush fades out. Trim edge and Soften edge work on what you paint as well as on what the app found. Scroll to move around the photo and pinch to zoom, which also makes the brush finer. **Clear all** goes back to the mask the app found. If the app finds no subject, you can paint one from nothing.
 
 ### Cut-out on a grid
 

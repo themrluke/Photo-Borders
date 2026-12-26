@@ -112,10 +112,14 @@ func edgeMask(_ url: URL, _ s: Subject, trim: Double, soft: Double, fixes: [Stro
         let own = try filter("CIColorMatrix", openImage(url), ["inputRVector": a, "inputGVector": a, "inputBVector": a, "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBiasVector": a])
         return fixes == nil ? own : filter("CIMultiplyCompositing", painted(CIImage(color: .white).cropped(to: own.extent), s, fixes), ["inputBackgroundImage": own])
     }
-    let e = m.extent
+    var e = m.extent
+    if let fixes, !fixes.isEmpty {      // strokes go on first, so Trim and Soften treat them like the rest
+        m = painted(m, s, fixes)
+        if trim > 0.4 || soft > 0.2 { e = e.union(reach(s, fixes, soft: soft)); let all = CGRect(origin: .zero, size: s.size); m = m.composited(over: CIImage(color: .black).cropped(to: all)).cropped(to: all) } else { e = m.extent }
+    }
     if trim > 0.4 { m = filter("CIMorphologyMinimum", m.clampedToExtent(), ["inputRadius": trim]).cropped(to: e) }
     if soft > 0.2 { m = filter("CIGaussianBlur", m.clampedToExtent(), ["inputRadius": soft]).cropped(to: e) }
-    return painted(m, s, fixes)
+    return m
 }
 
 // ---------- Placement ----------

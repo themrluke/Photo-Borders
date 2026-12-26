@@ -54,6 +54,9 @@ Look at the exported pictures as well as running checks.
 - Never index `st.p.slides[i]` inside a control's binding. A control can ask once more after its slide is gone, and that crashed New post. Use `st.slide(_:)`, `photo(_:)` and `edit(_:)`.
 - Loose words after a command are treated by macOS as files to open, and then no window appears. Give test settings as environment variables.
 - Undo stores whole posts. Call `st.step()` before a separate action, or changes less than 0.6 seconds apart become one step.
+- Brush strokes go onto the found mask before Trim and Soften, so those treat both alike. The brush window shows the finished mask, worked out again after each stroke (about 20 ms). `Stroke.feather` is nil for the old hard brush.
+- SwiftUI's pinch gesture did nothing in the brush window, so `Brush` reads the trackpad's pinch events itself.
+- The brush window draws the photo and mask once and only moves the finished pictures (`Placed`). Each part of it reads only what it needs from `Brush`. The Zoom slider follows at about 15 times a second, because redrawing it was two thirds of the cost of a zoom.
 - Brush strokes are saved on the photo and laid over the found mask. The subject's own box still sets a cut-out's size, so painting never moves it.
 
 - A slide's own border is `Slide.rim` and its own stacked gap is `Slide.seam`. Nil means it follows the post.

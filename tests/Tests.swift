@@ -2,6 +2,14 @@ import SwiftUI
 import AppKit
 import CryptoKit
 
+/// A made-up trackpad pinch over the middle of a window. macOS has no public way to make one, so it is filled in by field number.
+func pinch(_ w: NSWindow, _ amount: Double) -> NSEvent? {
+    guard let c = CGEvent(source: nil), let kind = CGEventType(rawValue: 29) else { return nil }
+    c.type = kind; c.location = CGPoint(x: w.frame.midX, y: NSScreen.screens[0].frame.height - w.frame.midY)
+    for (f, v) in [(110, 8), (132, 2), (51, w.windowNumber), (91, w.windowNumber), (92, w.windowNumber)] { c.setIntegerValueField(CGEventField(rawValue: UInt32(f))!, value: Int64(v)) }
+    c.setDoubleValueField(CGEventField(rawValue: 113)!, value: amount); return NSEvent(cgEvent: c)
+}
+
 var failures = 0
 func check(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") {
     print(ok ? "ok    \(name)" : "FAIL  \(name)  \(detail())"); if !ok { failures += 1 }
@@ -235,6 +243,30 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
         check("removing takes it away again", furthest(pixels(try render(Slide(layout: .single, photos: [ph], words: [w]), p)[0]), without) == 0)
         let sub = Subject(mask: CIImage(color: .white).cropped(to: CGRect(x: 300, y: 300, width: 200, height: 200)), box: CGRect(x: 300, y: 300, width: 200, height: 200), size: CGSize(width: 1000, height: 1500), count: 1)
         check("a stroke outside the subject is kept", reach(sub, [Stroke(add: true, r: 0.02, pts: [0.8, 0.2])]).contains(CGRect(x: 775, y: 1175, width: 50, height: 50)) && reach(sub, nil) == sub.box)
+        // half the subject was found and half painted: Trim and Soften must treat both edges the same
+        func row(_ fixes: [Stroke]?, trim: Double, soft: Double) throws -> [Int] {
+            let m = try edgeMask(ph.url, sub, trim: trim, soft: soft, fixes: fixes).composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1000, height: 1500)))
+            var b = [UInt8](repeating: 0, count: 4000); ci.render(m, toBitmap: &b, rowBytes: 4000, bounds: CGRect(x: 0, y: 400, width: 1000, height: 1), format: .RGBA8, colorSpace: nil)
+            return (0..<1000).map { Int(b[$0 * 4]) }
+        }
+        func ends(_ v: [Int], _ over: Int) -> (Int, Int) { (v.firstIndex { $0 > over } ?? -1, v.lastIndex { $0 > over } ?? -1) }
+        // the found square runs from 300 to 500, and a thick stroke carries it on to 700
+        let join = [Stroke(add: true, r: 0.05, pts: [0.5, 1100 / 1500.0, 0.625, 1100 / 1500.0])]
+        let plain = ends(try row(join, trim: 0, soft: 0), 127), cut = ends(try row(join, trim: 10, soft: 0), 127)
+        check("Trim takes the same from found and painted edges", abs(plain.0 - 300) <= 1 && abs(plain.1 - 700) <= 1 && abs(cut.0 - plain.0 - 10) <= 1 && abs(plain.1 - cut.1 - 10) <= 1, "\(plain), \(cut)")
+        let faded = try row(join, trim: 0, soft: 10), wide = ends(faded, 12), tight = ends(faded, 242)
+        check("Soften fades found and painted edges alike", abs((tight.0 - wide.0) - (wide.1 - tight.1)) <= 4 && tight.0 - wide.0 > 20, "\(wide), \(tight)")
+        check("and leaves no line where they join", faded[tight.0...tight.1].min()! > 242)
+        let far = [Stroke(add: true, r: 0.05, pts: [0.8, 1100 / 1500.0])], lone = try row(far, trim: 0, soft: 10)
+        check("a softened stroke has room to fade out", lone[800] > 240 && lone[720...730].contains { (1...120).contains($0) } && reach(sub, far, soft: 10).maxX >= 900)
+        // the feathered brush
+        func dab(_ f: Double?, add: Bool = true) throws -> [Int] { try row([Stroke(add: add, r: 0.05, pts: add ? [0.7, 1100 / 1500.0, 0.8, 1100 / 1500.0] : [0.4, 0.6, 0.4, 0.8], feather: f)], trim: 0, soft: 0) }
+        let hard = try dab(nil), feathered = try dab(1), some = { (v: [Int]) in v[620..<760].filter { (6...249).contains($0) }.count }
+        check("a feathered brush fades out, and a hard one doesn't", some(hard) < 12 && some(feathered) > 40, "\(some(hard)), \(some(feathered))")
+        check("its middle is still full strength, and it fades out near the edge of the ring", feathered[720...780].min()! >= 253 && feathered[600] < 4 && abs(ends(feathered, 127).1 - 845) <= 5, "\(ends(feathered, 127))")
+        let gone = try dab(1, add: false); check("removing with a feather fades too", gone[400] <= 2 && gone[340...360].contains { (40...215).contains($0) } && gone[305] > 235, "\(gone[400]), \(gone[350]), \(gone[305])")
+        check("a stroke that crosses itself doesn't build up", try { let one = try dab(1), back = try row([Stroke(add: true, r: 0.05, pts: [0.7, 1100 / 1500.0, 0.8, 1100 / 1500.0, 0.7, 1100 / 1500.0], feather: 1)], trim: 0, soft: 0); return zip(one, back).allSatisfy { abs($0 - $1) <= 2 } }())
+        check("older strokes open with the hard brush they had", try JSONDecoder().decode(Stroke.self, from: Data(#"{"add":true,"r":0.01,"pts":[0.5,0.5]}"#.utf8)).feather == nil)
         let s = Slide(layout: .single, photos: [ph]); check("strokes are saved with the post", (try? JSONDecoder().decode(Slide.self, from: JSONEncoder().encode(s))) == s)
     }
 
@@ -379,6 +411,8 @@ struct WindowTest: App {
         }
         steps.append { print("      window: mask brush"); fflush(stdout) }; show(.single)
         steps.append { st.paint(st.sel!, 0) }; for _ in 0..<8 { steps.append {} }
+        steps.append { if let w = NSApp.windows.first(where: { $0.sheetParent != nil }) { for _ in 0..<5 { if let e = pinch(w, 0.1) { NSApp.postEvent(e, atStart: false) } } } }; for _ in 0..<3 { steps.append {} }
+        steps.append { let z = Brush.shown?.zoom ?? 0; check("pinching zooms in the mask window", abs(z - pow(1.1, 5)) < 0.01, "\(z)") }
         steps.append { st.step(); st.p.slides[2].edit(0) { $0.fixes = [Stroke(pts: [0.2, 0.2, 0.6, 0.6])] } }; steps.append { st.undo() }; steps.append { st.donePainting() }; for _ in 0..<5 { steps.append {} }
         steps.append { print("      window: rotating and full screen"); fflush(stdout) }; show(.stack)
         steps.append { let s = st.p.slides[2]; st.turning = .init(slide: s.id, cell: 1); st.p.slides[2].edit(1) { $0.turn = -7.5 }; st.level(s.id, 0) }
