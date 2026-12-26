@@ -17,6 +17,8 @@ struct Photo: Codable, Identifiable, Equatable {
     var id = UUID(); var path: String; var w: Double; var h: Double
     var zoom = 1.0; var cx = 0.0; var cy = 0.0          // cx, cy: -1...1, 0 = centred
     var fixes: [Stroke]?                                // brush strokes on this photo's mask
+    var tilt: Double?                                   // degrees clockwise. Optional, so older posts still open
+    var turn: Double { get { tilt ?? 0 } set { tilt = newValue == 0 ? nil : newValue } }
     var painted: Bool { fixes?.contains { $0.add } ?? false }
     var url: URL { URL(fileURLWithPath: path) }
     var name: String { url.lastPathComponent }
@@ -134,8 +136,17 @@ func frames(_ s: Slide, _ p: Project, unit u: Double) -> [CGRect] {
         return CGRect(x: r.minX + (r.width - w) / 2, y: r.minY + (r.height - h) / 2, width: w, height: h)
     }
 }
+/// The size a turned photo must cover to fill `f`.
+func spread(_ ph: Photo, _ f: CGRect) -> CGSize {
+    let a = abs(ph.turn) * .pi / 180, c = cos(a), s = sin(a); return ph.turn == 0 ? f.size : CGSize(width: f.width * c + f.height * s, height: f.width * s + f.height * c)
+}
 /// Where the full photo lands so that it always covers `f`.
+/// A turned photo is worked out unturned here, and then turned around the frame's middle. It zooms in just enough to leave no empty corners.
 func placement(_ ph: Photo, _ f: CGRect) -> (scale: Double, rect: CGRect) {
+    if ph.turn != 0 {
+        let n = spread(ph, f), k = max(n.width / ph.w, n.height / ph.h) * max(1, ph.zoom), w = ph.w * k, h = ph.h * k
+        return (k, CGRect(x: f.midX - w / 2 - (w - n.width) / 2 * ph.cx, y: f.midY - h / 2 - (h - n.height) / 2 * ph.cy, width: w, height: h))
+    }
     let k = max(f.width / ph.w, f.height / ph.h) * max(1, ph.zoom)
     let w = ph.w * k, h = ph.h * k
     return (k, CGRect(x: f.minX - (w - f.width) / 2 * (1 + ph.cx), y: f.minY - (h - f.height) / 2 * (1 + ph.cy), width: w, height: h))
@@ -167,7 +178,7 @@ func lay(_ top: CIImage, over under: CIImage) -> CIImage {
 func render(_ s: Slide, _ p: Project) throws -> [CGImage] {
     let u = Double(p.outW) / 1080, size = canvasSize(s, p, unit: u), full = CGRect(origin: .zero, size: size)
     var canvas = CIImage(color: CIColor(red: p.color[0], green: p.color[1], blue: p.color[2], colorSpace: sRGB)!).cropped(to: full)
-    var shifts: [(Double, CGAffineTransform)?] = [], backdrop = canvas      // backdrop: the slide before any boxes
+    var puts: [(Double, (CIImage) throws -> CIImage)?] = [], backdrop = canvas      // backdrop: the slide before any boxes
     let all = frames(s, p, unit: u)
     func flip(_ f: CGRect) -> CGRect { CGRect(x: f.minX, y: size.height - f.maxY, width: f.width, height: f.height) }
     func write(_ behind: Bool) throws {
@@ -177,28 +188,29 @@ func render(_ s: Slide, _ p: Project) throws -> [CGImage] {
             canvas = lay(CIImage(cgImage: i).transformed(by: .init(translationX: r.minX, y: r.minY)).cropped(to: full), over: canvas) }
     }
     for (i, f) in all.enumerated() {
-        guard i < s.photos.count, let ph = s.photos[i] else { shifts.append(nil); continue }
+        guard i < s.photos.count, let ph = s.photos[i] else { puts.append(nil); continue }
         guard let src = CIImage(contentsOf: ph.url, options: [.applyOrientationProperty: true]) else { throw Oops("Could not open \(ph.name)") }
         let img = src.transformed(by: .init(translationX: -src.extent.minX, y: -src.extent.minY))
         var now = ph; now.w = img.extent.width; now.h = img.extent.height
         let (k, r) = placement(now, f)
-        let l = CIFilter.lanczosScaleTransform()
-        l.inputImage = img.clampedToExtent(); l.scale = Float(k); l.aspectRatio = 1
-        shifts.append((k, CGAffineTransform(translationX: r.minX.rounded(), y: (size.height - r.maxY).rounded())))
-        // whole-pixel move, so nothing is interpolated a second time
-        let scaled = solid(l.outputImage!).transformed(by: .init(translationX: r.minX.rounded(), y: (size.height - r.maxY).rounded()))
+        let put: (CIImage) throws -> CIImage = now.turn != 0
+            ? { try turned($0, scale: k, at: CGPoint(x: r.minX, y: size.height - r.maxY), degrees: now.turn, around: CGPoint(x: f.midX, y: size.height - f.midY), within: flip(f)) }
+            : { let l = CIFilter.lanczosScaleTransform(); l.inputImage = $0; l.scale = Float(k); l.aspectRatio = 1
+                // whole-pixel move, so nothing is interpolated a second time
+                return l.outputImage!.transformed(by: .init(translationX: r.minX.rounded(), y: (size.height - r.maxY).rounded())) }
+        puts.append((k, put))
+        let scaled = solid(try put(img.clampedToExtent()))
         canvas = scaled.cropped(to: CGRect(x: f.minX, y: size.height - f.maxY, width: f.width, height: f.height)).composited(over: canvas)
         if i == 0 { backdrop = canvas }
     }
     /// Photo `i`'s subject, using the photo's own pixels as already rendered in `from`. Only the mask is scaled.
     func standing(_ i: Int, from: CIImage) throws -> CIImage? {
-        guard let ph = s.photos[i], let (k, move) = shifts[i], let sub = try? frontSubject(ph, s) else { return nil }
-        let l = CIFilter.lanczosScaleTransform()
+        guard let ph = s.photos[i], let (k, put) = puts[i], let sub = try? frontSubject(ph, s) else { return nil }
         // the mask carries on past the photo's edges, as the photo does, so nothing shows through along them
         let whole = CGRect(origin: .zero, size: sub.size)
-        l.inputImage = try edgeMask(ph.url, sub, trim: s.trimPx * u / k, soft: s.softPx * u / k, fixes: ph.fixes).composited(over: CIImage(color: .black).cropped(to: whole)).cropped(to: whole).clampedToExtent(); l.scale = Float(k); l.aspectRatio = 1
+        let mask = try put(edgeMask(ph.url, sub, trim: s.trimPx * u / k, soft: s.softPx * u / k, fixes: ph.fixes).composited(over: CIImage(color: .black).cropped(to: whole)).cropped(to: whole).clampedToExtent())
         let black = CIImage(color: .black).cropped(to: full)
-        let m = l.outputImage!.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 1.002, y: 0, z: 0, w: 0)]).applyingFilter("CIColorClamp").transformed(by: move).cropped(to: flip(all[i])).composited(over: black)
+        let m = mask.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 1.002, y: 0, z: 0, w: 0)]).applyingFilter("CIColorClamp").cropped(to: flip(all[i])).composited(over: black)
         return solid(from.applyingFilter("CIBlendWithRedMask", parameters: ["inputBackgroundImage": CIImage.empty(), "inputMaskImage": m])).cropped(to: flip(all[i]))
     }
     if s.subjectOver, let top = try standing(0, from: backdrop) { canvas = lay(top, over: canvas) }
@@ -212,10 +224,10 @@ func render(_ s: Slide, _ p: Project) throws -> [CGImage] {
     if s.layout == .cutout, s.photos.count > 4, let ph = s.photos[4] {
         let f = inner(s, p, unit: u), sub = try cutSubject(ph, s)
         let (k, r) = subjectRect(ph, box: sub.box.size, stands: sub.standsOnEdge, in: f)
-        let l = CIFilter.lanczosScaleTransform()
-        l.inputImage = try cutImage(ph.url, sub, trim: s.trimPx * u / k, soft: s.softPx * u / k, fixes: ph.fixes).transformed(by: .init(translationX: -sub.box.minX, y: -sub.box.minY))
-        l.scale = Float(k); l.aspectRatio = 1
-        let up = l.outputImage!.transformed(by: .init(translationX: r.minX.rounded(), y: (size.height - r.maxY).rounded()))
+        let whole = try cutImage(ph.url, sub, trim: s.trimPx * u / k, soft: s.softPx * u / k, fixes: ph.fixes).transformed(by: .init(translationX: -sub.box.minX, y: -sub.box.minY)), up: CIImage
+        if ph.turn != 0 { up = try turned(whole, scale: k, at: CGPoint(x: r.minX, y: size.height - r.maxY), degrees: ph.turn, around: CGPoint(x: r.midX, y: size.height - r.midY), within: full) }
+        else { let l = CIFilter.lanczosScaleTransform(); l.inputImage = whole; l.scale = Float(k); l.aspectRatio = 1
+            up = l.outputImage!.transformed(by: .init(translationX: r.minX.rounded(), y: (size.height - r.maxY).rounded())) }
         canvas = lay(up.cropped(to: s.overlap ? full : flip(f)), over: canvas)
     }
     try write(false)

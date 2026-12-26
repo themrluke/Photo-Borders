@@ -10,15 +10,43 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
         get { access(keyPath: \.p); return now }
         set { let old = now; guard newValue != old else { return }
             withMutation(keyPath: \.p) { now = newValue }
-            var a = newValue; a.slides = []; if a != look { look = a }
-            if !sliding, from == nil && fromWords == nil ? newValue != panel : newValue.still != panel.still { panel = newValue }
+            var a = newValue; a.slides = []; if a != look { look = a; if !sliding { calm = a } }
+            if !sliding { if newValue.still != panel.still { panel = newValue } else if from == nil && fromWords == nil { catchUp() } }
             if !quiet { remember(old) }; scheduleSave() }
     }
     @ObservationIgnored private(set) var now = Project()     // the same post, for reading without being redrawn when it changes
     private(set) var look = Project()       // border, colour and shape, without the slides
-    private(set) var panel = Project()      // the post as the controls show it. While something is dragged, new positions alone don't rebuild them
-    /// A text slider is being dragged. It shows its own value, so the other controls wait until it is let go.
-    @ObservationIgnored var sliding = false { didSet { if !sliding, panel != now { panel = now } } }
+    private(set) var calm = Project()       // the same for the slide list, which waits until a slider is let go
+    private(set) var panel = Project()      // the post as the controls show it. Laying them out again is slow, so moves and zooms alone don't do it until you stop
+    @ObservationIgnored private var catching: DispatchWorkItem?
+    private func catchUp() {
+        catching?.cancel(); let w = DispatchWorkItem { [weak self] in guard let self, !self.sliding, self.from == nil, self.fromWords == nil else { return }; if self.panel != self.now { self.panel = self.now } }
+        catching = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: w)
+    }
+    /// A slider is being dragged. It shows its own value, so the other controls wait until it is let go.
+    @ObservationIgnored var sliding = false { didSet { if !sliding { if calm != look { calm = look }; if panel != now { panel = now } } } }
+    /// Text being resized or respaced. It is redrawn at every step, so it is drawn with fewer pixels until you stop. Never saved or exported.
+    var sizing: UUID?
+    @ObservationIgnored private var sharpen: DispatchWorkItem?
+    func resizing(_ id: UUID, _ on: Bool) { sharpen?.cancel(); let new = on ? id : nil; if sizing != new { sizing = new } }
+    /// Scrolling has no clear end, so the text turns sharp again shortly after the last step.
+    func scrolled(_ id: UUID) { resizing(id, true); let w = DispatchWorkItem { [weak self] in self?.resizing(id, false) }; sharpen = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: w) }
+    var turning: Spot?       // the photo being rotated, which shows level lines meanwhile
+    // Auto level
+    var levelling: UUID?
+    var levelNote: (id: UUID, text: String)?
+    func level(_ slide: UUID, _ cell: Int) {
+        guard levelling == nil, let ph = index(slide).flatMap({ now.slides[$0].photo(cell) }) else { return }
+        levelling = ph.id; levelNote = nil
+        DispatchQueue.global(qos: .userInitiated).async { let r = Result { try levelAngle(ph.url) }; DispatchQueue.main.async {
+            self.levelling = nil
+            switch r { case .failure(let e): self.levelNote = (ph.id, e.localizedDescription)
+            case .success(nil): self.levelNote = (ph.id, "There are no clear straight lines to go by. Use the slider instead.")
+            case .success(let a?):
+                guard let i = self.index(slide), let was = self.now.slides[i].photo(cell), was.id == ph.id, was.path == ph.path else { return }
+                if abs(was.turn - a) < 0.05 { self.levelNote = (ph.id, "This photo is already level.") }
+                else { self.step(); self.p.slides[i].edit(cell) { $0.turn = a }; self.step(); self.panel = self.now } } } }
+    }
     var sel: UUID?
     var previews: [String: NSImage] = [:]
     var thumbs: [String: NSImage] = [:]
@@ -98,7 +126,7 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
             guard let self, !self.exporting, !self.asking, self.painting == nil, let (s, cells) = self.hover, let c = cells.max(), let i = self.index(s) else { return e }
             if c >= 10 { guard self.p.slides[i].texts.indices.contains(c - 10) else { return e }
-                let z = self.p.slides[i].texts[c - 10].size * exp(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.004 : 0.05)); self.p.slides[i].texts[c - 10].size = min(900, max(20, z)); return nil }
+                let z = self.p.slides[i].texts[c - 10].size * exp(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.004 : 0.05)); self.scrolled(self.p.slides[i].texts[c - 10].id); self.p.slides[i].texts[c - 10].size = min(900, max(20, z)); return nil }
             guard self.p.slides[i].photos.indices.contains(c), self.p.slides[i].photos[c] != nil else { return e }
             let z = self.p.slides[i].photos[c]!.zoom * exp(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.004 : 0.05))
             self.p.slides[i].photos[c]!.zoom = self.p.slides[i].layout == .cutout && c == 4 ? min(4, max(0.2, z)) : min(6, max(1, z)); return nil
@@ -434,7 +462,7 @@ struct Cell: View {
                     if let n = (live ? st.previews[ph.path] : nil) ?? st.thumbs[ph.path] { Image(nsImage: n).resizable().interpolation(.high) }
                     else { Rectangle().fill(.gray.opacity(0.3)).overlay { if live { if st.failed.contains(ph.path) { VStack(spacing: 8) { Text("Can't open \(ph.name)").bold(); Text("It may have moved, or macOS may need your permission for its folder. Allow access if asked, or drop the photo here again.").multilineTextAlignment(.center).frame(maxWidth: 300); Button("Try again") { st.retry() } }.foregroundStyle(.black) } else { ProgressView() } } } }
                 }
-                .frame(width: r.width, height: r.height).offset(x: r.midX - f.midX, y: r.midY - f.midY)
+                .frame(width: r.width, height: r.height).offset(x: r.midX - f.midX, y: r.midY - f.midY).rotationEffect(.degrees(ph.turn))
                 .onAppear { st.need(ph.path, large: live) }.onChange(of: ph.path) { _, n in st.need(n, large: live) }
             } else if live {
                 let first = st.isBlank, boxed = slide.layout.boxed && i > 1 || slide.layout.over > 0 && i > 0
@@ -442,6 +470,7 @@ struct Cell: View {
                             shade: boxed ? 0.8 : 0.9, room: room, hot: st.over == me, landing: st.dropping == me) { if first { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { st.pick(nil) } } else { st.ask(slide.id, i) } }
             } else { Rectangle().fill(Color(white: slide.layout.boxed && i > 1 || slide.layout.over > 0 && i > 0 ? 0.78 : 0.88)) }
             if live, slide.photos[i] != nil, st.dropping == me { Landing() }
+            if live, st.turning == me { LevelLines() }
         }
         .frame(width: f.width, height: f.height).clipped().contentShape(Rectangle())
         .onHover { h in if live { st.hover(slide.id, i, h) } }
@@ -449,9 +478,11 @@ struct Cell: View {
         .contextMenu { if live, slide.photos[i] != nil { Button("Replace photo…") { st.ask(slide.id, i) }; Button("Remove photo") { st.clear(slide.id, i) } } }
         .gesture(DragGesture(minimumDistance: 2).onChanged { g in
             guard let a = st.start(slide.photos[i]) else { return }; st.from = a
-            let r = placement(a, f).rect, sx = (r.width - f.width) / 2, sy = (r.height - f.height) / 2
-            edit { $0.cx = sx > 0.5 ? min(1, max(-1, a.cx - g.translation.width / sx)) : 0
-                   $0.cy = sy > 0.5 ? min(1, max(-1, a.cy - g.translation.height / sy)) : 0 }
+            let r = placement(a, f).rect, n = spread(a, f), sx = (r.width - n.width) / 2, sy = (r.height - n.height) / 2
+            // a turned photo still follows the pointer
+            let t = a.turn * .pi / 180, d = g.translation, go = t == 0 ? d : CGSize(width: d.width * cos(t) + d.height * sin(t), height: d.height * cos(t) - d.width * sin(t))
+            edit { $0.cx = sx > 0.5 ? min(1, max(-1, a.cx - go.width / sx)) : 0
+                   $0.cy = sy > 0.5 ? min(1, max(-1, a.cy - go.height / sy)) : 0 }
         }.onEnded { _ in st.from = nil }, including: full ? .all : .subviews)
         .simultaneousGesture(MagnifyGesture().onChanged { g in
             guard let a = st.start(slide.photos[i]) else { return }; st.from = a; edit { $0.zoom = min(6, max(1, a.zoom * g.magnification)) }
@@ -494,6 +525,16 @@ struct Placeholder: View {
                 if big { Text(p.note).font(.callout).foregroundStyle(Color(white: 0.38)).multilineTextAlignment(.center).frame(maxWidth: 230) }
             }.fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+/// Level and upright lines, shown over a photo while it is being rotated.
+struct LevelLines: View {
+    var body: some View {
+        Canvas { c, s in
+            var q = Path(); for n in 1..<6 { let x = s.width * Double(n) / 6, y = s.height * Double(n) / 6
+                q.move(to: CGPoint(x: x, y: 0)); q.addLine(to: CGPoint(x: x, y: s.height)); q.move(to: CGPoint(x: 0, y: y)); q.addLine(to: CGPoint(x: s.width, y: y)) }
+            c.stroke(q, with: .color(.black.opacity(0.35)), lineWidth: 2); c.stroke(q, with: .color(.white.opacity(0.8)), lineWidth: 0.75)
+        }.allowsHitTesting(false)
     }
 }
 /// Shown over a photo that a dragged one is about to replace.
@@ -549,6 +590,7 @@ struct Cut: View {
                                 guard let b = st.start(slide.photos[4]) else { return }; st.from = b; edit { $0.zoom = min(4, max(0.2, b.zoom * g.magnification)) }
                             }.onEnded { _ in st.from = nil }, including: live ? .all : .none)
                             .dropDestination(for: URL.self) { q, _ in guard live, let x = q.first else { return false }; st.replace(slide.id, 4, x); return true }
+                            .rotationEffect(.degrees(ph.turn), anchor: UnitPoint(x: (c.box.width / 2 - c.area.minX) / c.area.width, y: (c.box.height / 2 - c.area.minY) / c.area.height))
                             .position(x: r.midX, y: r.midY)
                     } else if live { note(st.cutErrors[key] ?? "Cutting out the subject…") }
                 }
@@ -575,19 +617,20 @@ struct SlideView: View {
     let slide: Slide, live: Bool
     var body: some View {
         GeometryReader { g in
-            let one = canvasSize(slide, st.look, unit: 1), u = min(g.size.width / one.width, g.size.height / one.height)
-            let c = CGSize(width: one.width * u, height: one.height * u), full = frames(slide, st.look, unit: 1)
+            let look = live ? st.look : st.calm
+            let one = canvasSize(slide, look, unit: 1), u = min(g.size.width / one.width, g.size.height / one.height)
+            let c = CGSize(width: one.width * u, height: one.height * u), full = frames(slide, look, unit: 1)
             ZStack(alignment: .topLeading) {
-                Color(.sRGB, red: st.look.color[0], green: st.look.color[1], blue: st.look.color[2])
+                Color(.sRGB, red: look.color[0], green: look.color[1], blue: look.color[2])
                 ForEach(full.indices, id: \.self) { i in
                     let r = full[i]
                     let box = live ? full.dropFirst(i + 1).filter { $0.intersects(r) }.map(\.minY).min() : nil
                     Cell(slide: slide, i: i, f: CGRect(x: r.minX * u, y: r.minY * u, width: r.width * u, height: r.height * u), live: live, room: box.map { ($0 - r.minY) * u })
                 }
-                if slide.subjectOver { FrontLayer(slide: slide, i: 0, u: u) }
+                if slide.subjectOver { FrontLayer(slide: slide, i: 0, u: u, look: look) }
                 WordsLayer(slide: slide, behind: true, live: live, canvas: c, u: u)
-                ForEach(cellsBehindWords(slide, st.look), id: \.self) { i in FrontLayer(slide: slide, i: i, u: u) }
-                if slide.layout == .cutout { Cut(slide: slide, f: inner(slide, st.look, unit: 1), u: u, canvas: c, live: live) }
+                ForEach(cellsBehindWords(slide, look), id: \.self) { i in FrontLayer(slide: slide, i: i, u: u, look: look) }
+                if slide.layout == .cutout { Cut(slide: slide, f: inner(slide, look, unit: 1), u: u, canvas: c, live: live) }
                 WordsLayer(slide: slide, behind: false, live: live, canvas: c, u: u)
                 if live && !slide.texts.isEmpty { WordsHandles(slide: slide, canvas: c, u: u); Guides(canvas: c) }
                 if live { ForEach(full.indices, id: \.self) { i in let r = full[i]; Replace(slide: slide, i: i, f: CGRect(x: r.minX * u, y: r.minY * u, width: r.width * u, height: r.height * u)) } }
@@ -608,9 +651,9 @@ final class Typing: ObservableObject {
     @Published var text = ""
     @Published var live: Double?        // the value while the slider is dragged
     private var first = "", monitor: Any?, apply: (Double) -> Void = { _ in }
-    func begin(_ v: Double, _ f: @escaping (Double) -> Void) {
+    func begin(_ v: Double, fine: Bool = false, _ f: @escaping (Double) -> Void) {
         guard !on else { return }
-        text = "\(Int(v.rounded()))"; first = text; apply = f; on = true
+        text = Self.show(v, fine); first = text; apply = f; on = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] e in
             guard let self, self.on else { return e }
             if e.type == .keyDown {
@@ -630,9 +673,10 @@ final class Typing: ObservableObject {
         if keep, text != first, let v = Self.number(text) { apply(v) }
         apply = { _ in }
     }
+    static func show(_ v: Double, _ fine: Bool) -> String { fine ? String(format: "%.1f", abs(v) < 0.05 ? 0 : v) : "\(Int(v.rounded()))" }
     /// Accepts "78", "78 px", "78%" and "78,5".
     static func number(_ t: String) -> Double? {
-        let c = t.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "px", with: "", options: .caseInsensitive).replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespaces)
+        let c = t.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "px", with: "", options: .caseInsensitive).replacingOccurrences(of: "%", with: "").replacingOccurrences(of: "°", with: "").replacingOccurrences(of: "−", with: "-").trimmingCharacters(in: .whitespaces)
         guard let v = Double(c), v.isFinite else { return nil }; return v
     }
     deinit { if let m = monitor { NSEvent.removeMonitor(m) } }
@@ -640,9 +684,21 @@ final class Typing: ObservableObject {
 struct Knob: View {
     @Environment(Store.self) var st
     let title: String; @Binding var v: Double; let range: ClosedRange<Double>; var unit = "px"; var step = 1.0; let normal: Double
-    var quick = false        // nothing else in the controls depends on it
+    var watch: ((Store) -> Void)?       // reads what else can change the value, so the number stays right while the other controls wait
     var own: Bool?, follow: () -> Void = {}      // for a slide's own version of a setting: whether it has one, and how to go back to the shared one
+    var during: (Bool) -> Void = { _ in }       // told when a drag of the slider starts and ends
+    var body: some View { let _ = watch?(st); Dial(k: self, value: v, slide: st.sel).equatable() }
+}
+/// The slider itself. Laying one out is slow, so it is only rebuilt when something it shows is different, or when it belongs to another slide.
+struct Dial: View, Equatable {
+    static func == (a: Self, b: Self) -> Bool { a.value == b.value && a.slide == b.slide && a.title == b.title && a.range == b.range && a.unit == b.unit && a.normal == b.normal && a.own == b.own }
+    @Environment(Store.self) var st
+    let k: Knob, value: Double, slide: UUID?
+    var title: String { k.title }; var range: ClosedRange<Double> { k.range }; var unit: String { k.unit }; var step: Double { k.step }; var normal: Double { k.normal }; var own: Bool? { k.own }
+    var v: Double { get { value } nonmutating set { k.v = newValue } }
     @StateObject var typing = Typing()
+    var fine: Bool { step < 1 }
+    func tidy(_ x: Double) -> Double { let n = min(range.upperBound, max(range.lowerBound, x)); return fine ? (n * 10).rounded() / 10 : n.rounded() }
     @FocusState var focused: Bool
     var body: some View { VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 4) { Text(title); Spacer()
@@ -652,18 +708,40 @@ struct Knob: View {
                     .onAppear { focused = true; DispatchQueue.main.async { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) } }
                 if !unit.isEmpty { Text(unit).foregroundStyle(.secondary) }
             } else {
-                Button { typing.begin(v) { st.step(); v = min(range.upperBound, max(range.lowerBound, $0.rounded())); st.step() } } label: {
-                    Text("\(Int((typing.live ?? v).rounded())) \(unit)").monospacedDigit().foregroundStyle(.secondary).padding(.horizontal, 4)
+                Button { typing.begin(v, fine: fine) { st.step(); v = tidy($0); st.step() } } label: {
+                    Text(Typing.show(typing.live ?? v, fine) + (fine ? "" : " ") + unit).monospacedDigit().foregroundStyle(.secondary).padding(.horizontal, 4)
                         .background(typing.hover ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 4)).contentShape(Rectangle())
                 }.buttonStyle(.plain).onHover { typing.hover = $0 }.help("Click to type a value").accessibilityLabel("Type a value for \(title)")
             }
         }
-        HStack(spacing: 6) { Slider(value: Binding(get: { typing.live ?? v }, set: { let n = min(range.upperBound, max(range.lowerBound, ($0 / step).rounded() * step)); if typing.live != nil { typing.live = n }; v = n }), in: range,
-                onEditingChanged: { on in guard quick else { return }; typing.live = on ? v : nil; st.sliding = on }).labelsHidden().frame(maxWidth: .infinity)
-            Button { if own != nil { st.step(); follow(); st.step() } else { v = normal } } label: { Image(systemName: "arrow.counterclockwise").imageScale(.small).frame(width: 18, height: 18).contentShape(Rectangle()) }
+        HStack(spacing: 6) { Slider(value: Binding(get: { typing.live ?? v }, set: { let n = fine ? tidy($0) : min(range.upperBound, max(range.lowerBound, ($0 / step).rounded() * step)); if typing.live != nil { typing.live = n }; v = n }), in: range,
+                onEditingChanged: { on in typing.live = on ? v : nil; st.sliding = on; k.during(on) }).labelsHidden().frame(maxWidth: .infinity)
+            Button { if own != nil { st.step(); k.follow(); st.step() } else { v = normal } } label: { Image(systemName: "arrow.counterclockwise").imageScale(.small).frame(width: 18, height: 18).contentShape(Rectangle()) }
                 .buttonStyle(.borderless).disabled(own.map { !$0 } ?? (abs(v - normal) < 0.01)).help(own != nil ? "Use the same as all slides" : "Reset to \(Int(normal)) \(unit)").accessibilityLabel(own != nil ? "Use the same \(title) as all slides" : "Reset \(title)") }
-        if let own { Text(own ? "Only this slide" : "Same as all slides").font(.caption).foregroundStyle(own ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)) } }
-        .onDisappear { typing.end(keep: false); if typing.live != nil { typing.live = nil; st.sliding = false } } }
+        if let own = own.map({ $0 || typing.live.map { abs($0 - normal) > 0.01 } ?? false }) { Text(own ? "Only this slide" : "Same as all slides").font(.caption).foregroundStyle(own ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)) } }
+        .onDisappear { typing.end(keep: false); if typing.live != nil { typing.live = nil; st.sliding = false; k.during(false) } } }
+}
+/// Warns when a photo is shown bigger than it is. It follows the zoom by itself, without the other controls.
+struct SoftNote: View {
+    @Environment(Store.self) var st
+    let id: UUID, i: Int
+    var soft: Bool {
+        guard let s = st.p.slides.first(where: { $0.id == id }), let ph = s.photo(i) else { return false }
+        let u = Double(st.p.outW) / 1080
+        if s.layout == .cutout && i == 4 { return st.cuts[Store.cutKey(ph, s)].map { subjectRect(ph, box: $0.box, stands: $0.stands, in: inner(s, st.p, unit: u)).scale > 1.0001 } ?? false }
+        let f = frames(s, st.p, unit: u); return f.indices.contains(i) && placement(ph, f[i]).scale > 1.0001
+    }
+    var body: some View { if soft { Label("\(i == 4 ? "Bigger than" : "Zoomed past") full resolution, so this will look soft", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) } }
+}
+/// Finds the lean from straight lines in the photo, and turns it level.
+struct LevelRow: View {
+    @Environment(Store.self) var st
+    let slide: UUID, cell: Int, photo: UUID
+    var body: some View {
+        HStack(spacing: 8) { Button("Auto level") { st.level(slide, cell) }.disabled(st.levelling != nil).help("Turns the photo so that its upright and level lines are straight")
+            if st.levelling == photo { ProgressView().controlSize(.small) } }
+        if let n = st.levelNote, n.id == photo { Text(n.text).font(.callout).foregroundStyle(.secondary) }
+    }
 }
 struct CutPanel: View {
     @Environment(Store.self) var st
@@ -672,11 +750,11 @@ struct CutPanel: View {
         Section("Subject") {
             if let ph = s.photo(4) {
                 let c = st.cuts[Store.cutKey(ph, s)]
-                Knob(title: "Size", v: Binding(get: { ph.zoom * 100 }, set: { let z = $0 / 100; s.edit(4) { $0.zoom = z } }), range: 20...400, unit: "%", normal: 100)
-                if let c, subjectRect(ph, box: c.box, stands: c.stands, in: inner(s, st.panel, unit: Double(st.panel.outW) / 1080)).scale > 1.0001 {
-                    Label("Bigger than full resolution, so this will look soft", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                Knob(title: "Size", v: Binding(get: { (s.photo(4) ?? ph).zoom * 100 }, set: { let z = $0 / 100; s.edit(4) { $0.zoom = z } }), range: 20...400, unit: "%", normal: 100, watch: { _ = $0.p })
+                SoftNote(id: s.id, i: 4)
+                Knob(title: "Rotate", v: Binding(get: { (s.photo(4) ?? ph).turn }, set: { let z = $0; s.edit(4) { $0.turn = z } }), range: -15...15, unit: "°", step: 0.1, normal: 0, watch: { _ = $0.p })
                 if let n = c?.count, n > 1 || s.whom > 0 { Picker("Cut out", selection: $s.whom) { Text("Everything found").tag(0); ForEach(1...max(n, s.whom), id: \.self) { Text("Subject \($0) only").tag($0) } } }
-                if c?.own != true { Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2, quick: true); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0, quick: true) }
+                if c?.own != true { Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0) }
                 Button("Fix mask by hand…") { st.paint(s.id, 4) }
                 Toggle("Can overlap the border", isOn: $s.overlap)
                 HStack { Button("Reset position") { s.edit(4) { $0.zoom = 1; $0.cx = 0; $0.cy = 0 } }
@@ -733,9 +811,11 @@ struct Inspector: View {
                 ForEach(0..<min(4, one.wrappedValue.photos.count), id: \.self) { c in
                     if let ph = one.wrappedValue.photo(c) {
                         Section((one.wrappedValue.layout.over > 0 ? ["Background: ", "Top box: ", one.wrappedValue.layout == .over2 ? "Bottom box: " : "Middle box: ", "Bottom box: "][c] : one.wrappedValue.layout.boxed ? ["Top: ", "Bottom: ", "Top box: ", "Bottom box: "][c] : one.wrappedValue.layout == .cutout ? ["Top left: ", "Top right: ", "Bottom left: ", "Bottom right: "][c] : "") + ph.name) {
-                            Knob(title: "Zoom", v: Binding(get: { ph.zoom * 100 }, set: { let z = $0 / 100; one.wrappedValue.edit(c) { $0.zoom = max(1, z) } }), range: 100...600, unit: "%", normal: 100)
-                            let k = placement(ph, frames(one.wrappedValue, st.panel, unit: Double(st.panel.outW) / 1080)[c]).scale
-                            if k > 1.0001 { Label("Zoomed past full resolution, so this will look soft", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                            Knob(title: "Zoom", v: Binding(get: { (one.wrappedValue.photo(c) ?? ph).zoom * 100 }, set: { let z = $0 / 100; one.wrappedValue.edit(c) { $0.zoom = max(1, z) } }), range: 100...600, unit: "%", normal: 100, watch: { _ = $0.p })
+                            SoftNote(id: one.wrappedValue.id, i: c)
+                            Knob(title: "Rotate", v: Binding(get: { (one.wrappedValue.photo(c) ?? ph).turn }, set: { let z = $0; one.wrappedValue.edit(c) { $0.turn = z } }), range: -15...15, unit: "°", step: 0.1, normal: 0, watch: { _ = $0.p },
+                                 during: { st.turning = $0 ? .init(slide: one.wrappedValue.id, cell: c) : nil })
+                            LevelRow(slide: one.wrappedValue.id, cell: c, photo: ph.id)
                             HStack { Button("Centre and reset") { one.wrappedValue.edit(c) { $0.zoom = 1; $0.cx = 0; $0.cy = 0 } }
                                 Button("Replace…") { if let u = st.choose(many: false)?.first { st.replace(one.wrappedValue.id, c, u) } } }
                         }
@@ -762,7 +842,7 @@ struct Main: View {
         .dropDestination(for: URL.self) { u, _ in st.add(u, as: nil); return true }
         .toolbar {
             ToolbarItemGroup {
-                Busy(); AddMenu(); UndoButton(); RedoButton(); NewButton(); ExportButton()
+                Busy(); AddMenu(); UndoButton(); RedoButton(); NewButton(); WideButton(); ExportButton()
             }
         }
         .sheet(isPresented: $st.exporting) { ExportSheet() }
@@ -850,7 +930,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         st.quitWhenDone { s.reply(toApplicationShouldTerminate: true) }; return .terminateLater
     }
     func applicationDidBecomeActive(_ n: Notification) { st?.checkFiles() }
-    func applicationWillTerminate(_ n: Notification) { st?.save() }
+    func applicationWillTerminate(_ n: Notification) { Wide.one.leave(); st?.save() }        // so the window opens at its own size next time
     func applicationDidFinishLaunching(_ n: Notification) {
         guard let snap else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) {

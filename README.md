@@ -7,6 +7,7 @@ App to easily edit photo style and export for instagram carousel in maximum qual
 ## What it does
 
 - **Layouts:** one photo, two stacked, one photo across two swipeable slides, swapped centres, boxes with four photos, two or three boxes on a background photo, or a cut-out subject over a four-photo grid.
+- **Full screen:** click the two arrows beside Export, or press Shift-Command-F, to fill the whole display, beside the notch too. Push the pointer to the top for the menu bar. Escape goes back.
 - **Borders:** adjustable width and colour. Cropping and zooming never change the border.
 - **Text:** English or Chinese, any installed font, in front of or behind the subject.
 - **Automatic masks:** made on the Mac with Apple's Vision framework. Photos are not uploaded anywhere.
@@ -18,7 +19,7 @@ Original photos are only read, never changed.
 
 1. **Add photos.** Drop them on the window or click **Add photos**. Each photo gets its own slide: tall photos fill it, and wide ones are shown whole with the same side borders. The other choices in the **Add photos** menu pick a different layout. Use HEIC, JPEG or similar files, not RAF.
 2. **Choose a layout.** Click a slide on the left, then pick its **Layout** on the right. Drag slides in the list to reorder them. Press Delete to remove one.
-3. **Position each photo.** Drag it to move it, and scroll or pinch to zoom. Double-click to reset it. A warning appears if you zoom past full resolution. To swap a photo, point at it and click **Replace**, or drop a new one on it. Right-click for more. A photo renamed from `.heic` to `.HIF`, or the other way, is found again by itself.
+3. **Position each photo.** Drag it to move it, and scroll or pinch to zoom. Double-click to reset it. A warning appears if you zoom past full resolution. If it isn't level, use the **Rotate** slider, or click **Auto level** to straighten it from the upright and level lines in the photo. It zooms in just enough to leave no empty corners. To swap a photo, point at it and click **Replace**, or drop a new one on it. Right-click for more. A photo renamed from `.heic` to `.HIF`, or the other way, is found again by itself.
 4. **Set the border.** Change **Width** and **Colour** on the right. This applies to every slide. Turn off **Same width everywhere** to set the sides, top and bottom, and middle gap separately.
    To give one slide a different border, or none, move **Border width** under **This slide**. That slide then ignores the shared border and is marked in the slide list. The small arrow makes it follow the shared border again. Stacked photos also have their own **Gap between photos**.
 5. **Export.** Click **Export**, choose a preset, then pick a folder. It starts in the last one you used. The slides are saved there in a new folder, numbered in posting order.
@@ -92,6 +93,8 @@ This makes `Photo Borders.app` in this folder. Move it to Applications to instal
 |---|---|
 | `src/Engine.swift` | Layouts, rendering and saving files |
 | `src/Cutout.swift` | Subject and sky masks |
+| `src/Level.swift` | Rotating a photo, and Auto level |
+| `src/Wide.swift` | Full screen, beside the notch too |
 | `src/Text.swift` | Text, fonts and export presets |
 | `src/App.swift` | Windows, controls and autosave |
 | `icon/` | Draws the app icon (`icon/make.sh`) |

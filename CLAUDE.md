@@ -60,7 +60,15 @@ Look at the exported pictures as well as running checks.
 - See-through text is blended in sRGB by `lay`, the way the window shows it. Only partly see-through pixels go that way, or the rest would shift by a level.
 - Undo does nothing while the mouse button is down, so tests that use it must wait for the button.
 - macOS lets the app open photos in a OneDrive folder but not list the folder, while the command line can do both. Test file features by opening the app itself. `renamed()` tries the possible names directly for this reason.
-- Sliders marked `quick` redraw only themselves and the slide until they are let go (`Store.sliding`). `WordsRow` is rebuilt only when its own text changes.
+- Every slider redraws only itself and the open slide until it is let go (`Store.sliding`). The slide list follows `calm`, which waits too. A slider whose value can change elsewhere needs `watch`. `WordsRow` is rebuilt only when its own text changes.
+- `Knob` watches for changes and `Dial` is the slider itself, rebuilt only when what it shows differs. Without that split, every slider that watched the post was laid out again on each step, and text size fell from 120 to 95 fps.
+- Text is redrawn at every step of its sliders, so `Store.sizing` has it drawn at standard sharpness until you stop. In full screen the sharper version took 2.25 times the pixels.
+- `Wide` fills the display by resizing the normal window. macOS keeps titled windows below the notch, so it replaces `constrainFrameRect` for our window while the mode is on. macOS's own full screen leaves the notch strip black.
+- Measure frame rates as well as work per step: the averages looked better while two sliders had become slower.
+- Moves, zooms and rotation don't rebuild the controls until they stop for 0.2 seconds (`Project.still`, `catchUp`).
+- A rotated photo is worked out unrotated (`placement`), then turned around the middle of its frame, both in the window and in the export. `turned` in `Level.swift` rotates and resizes in one step. Unrotated photos still use Apple's resize, so old posts export unchanged.
+- Core Image skips a trim to exactly the size a kernel was given, and the border vanished. Draw a little beyond, then trim.
+- Auto level finds straight edges and trusts upright ones most. It measures the photo at five known tilts and says so when the answers disagree. Apple's `VNDetectHorizonRequest` often found nothing on real photos.
 - Trim, Soften and Sky reach start a new mask at once, and only the newest setting is worked out while one is busy. Other changes wait 0.25 seconds.
 - Never use the previews embedded in HEIC files: on macOS 27.3.1 they came out black or empty for X100VI photos. The photos themselves are fine.
 
@@ -80,6 +88,7 @@ Look at the exported pictures as well as running checks.
 - Thin masts and scaffolding against the sky are lost or keep a pale edge.
 - In "all but the sky" mode, pale walls and roads can be mistaken for sky.
 - The sky mask often leaves a band of sky above the horizon or some clouds in front of the text, and can find "sky" in a dark tunnel. Seen in several of 36 real photos at the default reach.
+- Auto level gave an answer for 20 of 39 real photos. It declines most landscapes, and some buildings too.
 - Loose, flyaway hair has not been tested.
 - Not tested: a real Instagram upload, AirDrop through to a phone, and pinch or scroll zoom.
 

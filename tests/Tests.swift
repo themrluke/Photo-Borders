@@ -33,7 +33,7 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
     }
 
     static func main() throws {
-        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try text(); saving(); try renaming(); posts(); undoing(); try brush(); try exporting(); try found() }
+        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try turning(); try text(); saving(); try renaming(); posts(); undoing(); try brush(); try exporting(); try found() }
         WindowTest.main()       // ends by calling finish()
     }
     static func finish() -> Never { print(failures == 0 ? "All tests passed" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1) }
@@ -109,6 +109,46 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
         check("swipe halves join without a step", jump <= 1, "step of \(jump)")
     }
 
+    static func turning() throws {
+        for l in Layout.allCases where l != .cutout {
+            var wrong = 0
+            for (t, z) in [(3.3, 1.0), (-15, 1), (7, 2.4)] { var p = Project(); p.side = 25; var s = slide(l); s.gap = 11
+                for i in s.photos.indices { s.photos[i]!.turn = t; s.photos[i]!.zoom = z; s.photos[i]!.cx = 1; s.photos[i]!.cy = -1 }     // pushed right into a corner
+                let f = frames(s, p, unit: 1), paint = s.photos.map { ph in flat[solidPhotos.firstIndex { $0.path == ph!.path }!] }
+                for (n, im) in try render(s, p).enumerated() { let q = pixels(im)
+                    for y in 0..<im.height { for x in 0..<im.width { let at = CGPoint(x: Double(x + n * 1080) + 0.5, y: Double(y) + 0.5), e = f.lastIndex { $0.contains(at) }.map { paint[$0] } ?? [255, 255, 255], k = (y * im.width + x) * 4
+                        if q[k] != e[0] || q[k + 1] != e[1] || q[k + 2] != e[2] { wrong += 1 } } } } }
+            check("\(l): rotated photos fill their space and leave the border alone", wrong == 0, "\(wrong) wrong pixels")
+        }
+        var p = Project(); p.side = 0; p.outW = 1080
+        func shot(_ ph: Photo) throws -> [UInt8] { pixels(try render(Slide(layout: .single, photos: [ph]), p)[0]) }
+        // one white dot must land where the window shows it
+        let dot = picture("dot", 1080, 1440) { x, y in hypot(Double(x) - 799.5, Double(y) - 399.5) < 12 ? (255, 255, 255) : (0, 0, 0) }
+        var off = 0.0
+        for (t, z, cx, cy) in [(10.0, 1.0, 0.0, 0.0), (-6, 1.6, 0.5, -0.8), (15, 1.5, 0.6, -0.4)] { var ph = fresh(dot); ph.turn = t; ph.zoom = z; ph.cx = cx; ph.cy = cy
+            let f = CGRect(x: 0, y: 0, width: 1080, height: 1440), (k, r) = placement(ph, f), a = t * .pi / 180, dx = r.minX + 800 * k - 540, dy = r.minY + 400 * k - 720
+            let want = CGPoint(x: 540 + dx * cos(a) - dy * sin(a), y: 720 + dx * sin(a) + dy * cos(a)), q = try shot(ph); var m = 0.0, mx = 0.0, my = 0.0
+            for y in 0..<1440 { for x in 0..<1080 { let v = Double(q[(y * 1080 + x) * 4]); if v > 40 { m += v; mx += v * (Double(x) + 0.5); my += v * (Double(y) + 0.5) } } }
+            off = max(off, m == 0 ? 999 : hypot(mx / m - want.x, my / m - want.y)) }
+        check("a rotated photo lands exactly where the window shows it", off < 0.3, "off by \(off) px")
+        // the same resize as an unturned photo: an extremely small turn must look the same
+        var tiny = fresh(busy); let plain = try shot(tiny); tiny.turn = 0.00001; let near = furthest(plain, try shot(tiny))
+        check("rotating resizes as finely as not rotating", near <= 2, "off by \(near)")
+        p.color = [1, 0, 1]; tiny.turn = 4; let a = try shot(tiny); p.color = [0, 1, 0]; check("border colour never tints a rotated photo", furthest(a, try shot(tiny)) == 0)
+        // words behind a painted mask, on a turned photo
+        var ph = fresh(solidPhotos[1]), w = Words(); w.text = "HHHH"; w.size = 300; w.y = 0; w.font = "Helvetica-Bold"; ph.turn = 8; ph.fixes = [Stroke(add: true, r: 0.6, pts: [0.5, 0.5])]
+        check("a rotated mask covers the words behind it", furthest(pixels(try render(Slide(layout: .single, photos: [ph], words: [w]), Project())[0]), pixels(try render(Slide(layout: .single, photos: [ph]), Project())[0])) == 0)
+        let s = Slide(layout: .single, photos: [ph]); check("the rotation is saved, and unrotated photos save nothing extra", try JSONDecoder().decode(Slide.self, from: JSONEncoder().encode(s)) == s && !String(decoding: JSONEncoder().encode(fresh(dot)), as: UTF8.self).contains("tilt"))
+        // Auto level: walls and windows leaning by a known amount
+        for t in [-5.0, 1.4, 6] { let a = t * .pi / 180
+            let u = picture("lean\(t)", 1500, 1000) { x, y in var n = 0      // smooth edges, as in a photo
+                for i in 0..<16 { let X = Double(x) - 750 + Double(i % 4) / 4, Y = Double(y) - 500 + Double(i / 4) / 4, u = X * cos(a) + Y * sin(a), v = Y * cos(a) - X * sin(a)
+                    if abs(u) < 500 && abs(v) < 330 && (u + 500).truncatingRemainder(dividingBy: 125) > 50 && (v + 330).truncatingRemainder(dividingBy: 165) > 50 { n += 1 } }
+                let g = UInt8(190 - n * 9); return (g, g, g) }
+            let got = try levelAngle(u.url); check("Auto level straightens a building leaning \(t)°", got.map { abs($0 + t) <= 0.2 } ?? false, "\(String(describing: got))") }
+        check("Auto level doesn't guess without straight lines", try levelAngle(picture("dots", 1200, 900) { x, y in let i = (x / 60 + y / 60 * 7) % 5; return hypot(Double(x % 60) - 30, Double(y % 60) - 30) < 12 + Double(i) ? (20, 20, 20) : (200, 200, 200) }.url) == nil)
+    }
+
     static func text() throws {
         var bad = 0, off = 0.0, n = 0
         for font in ["Helvetica-Bold", "Georgia-Bold"] { for al in 0...2 { for (words, space) in [("HHH\nHHHHHH", 0.0), ("HHH\nHHHHHH", 20), ("HH\nHHHH\nH", 0)] {
@@ -164,10 +204,15 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
         st.undo(); st.step(); st.p.side = 99; check("a new change ends redo", !st.canRedo && st.canUndo)
         st.from = st.p.slides[0].photo(0); st.p.slides[0].photos[0]!.cx = 0.3
         check("dragging a photo doesn't rebuild the controls", st.panel != st.p)
-        st.p.slides[0].photos[0]!.zoom = 2; check("but a change they show does", st.panel == st.p)
+        st.p.color = [0, 0, 1]; check("but a change they show does", st.panel == st.p)
         st.p.slides[0].photos[0]!.cx = 0.4; st.from = nil; check("and they catch up when the drag ends", st.panel == st.p)
+        func settle() { for _ in 0..<100 where st.panel != st.p { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) } }
+        st.p.slides[0].photos[0]!.zoom = 2.5; let waited = st.panel != st.p; settle(); check("zooming waits too, then the controls catch up", waited && st.panel == st.p)
         st.sliding = true; st.p.slides[0].texts = [Words()]; check("dragging a text slider leaves the other controls alone", st.panel != st.p)
-        st.sliding = false; check("and they catch up when it is let go", st.panel == st.p)
+        st.p.side = 77; check("the slide list waits too, while the open slide follows", st.look.side == 77 && st.calm.side != 77)
+        let t = st.p.slides[0].texts[0].id; st.scrolled(t); let light = st.sizing == t; for _ in 0..<100 where st.sizing != nil { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        check("text is drawn lightly while it is resized, then sharp again", light && st.sizing == nil)
+        st.sliding = false; check("and they catch up when it is let go", st.panel == st.p && st.calm.side == 77)
         st.paint(st.p.slides[0].id, 0); check("while painting, only the painting can be undone", !st.canUndo)
         st.donePainting(); check("afterwards everything can be undone again", st.canUndo)
         for l in [Layout.boxes, .swap, .cutout] {
@@ -335,6 +380,13 @@ struct WindowTest: App {
         steps.append { print("      window: mask brush"); fflush(stdout) }; show(.single)
         steps.append { st.paint(st.sel!, 0) }; for _ in 0..<8 { steps.append {} }
         steps.append { st.step(); st.p.slides[2].edit(0) { $0.fixes = [Stroke(pts: [0.2, 0.2, 0.6, 0.6])] } }; steps.append { st.undo() }; steps.append { st.donePainting() }; for _ in 0..<5 { steps.append {} }
+        steps.append { print("      window: rotating and full screen"); fflush(stdout) }; show(.stack)
+        steps.append { let s = st.p.slides[2]; st.turning = .init(slide: s.id, cell: 1); st.p.slides[2].edit(1) { $0.turn = -7.5 }; st.level(s.id, 0) }
+        for _ in 0..<12 { steps.append {} }; steps.append { st.turning = nil; check("Auto level says so when a photo has no lines", st.levelling == nil && st.levelNote?.id == st.p.slides[2].photo(0)?.id && st.p.slides[2].photo(0)?.turn == 0) }
+        var was = NSRect.zero; func window() -> NSWindow? { NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") ?? false } }
+        steps.append { was = window()?.frame ?? .zero; Wide.one.enter() }; for _ in 0..<4 { steps.append {} }
+        steps.append { check("full screen covers the whole display", window() != nil && window()?.frame == window()?.screen?.frame, "\(window()?.frame ?? .zero)"); Wide.one.leave() }; for _ in 0..<4 { steps.append {} }
+        steps.append { check("and the window goes back to its own size", window()?.frame == was && NSApp.presentationOptions == [] && !Wide.one.on, "\(window()?.frame ?? .zero), was \(was)") }
         steps.append {
             check("the window survives New post, deleting, undo, painting and changing every layout", st.p.slides.count >= 3 && st.painting == nil)
             Tests.finish()

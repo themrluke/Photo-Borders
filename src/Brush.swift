@@ -169,9 +169,9 @@ struct MaskEditor: View {
     }
 }
 extension Project {
-    /// The post with every position set to the middle.
+    /// The post with every position and zoom set back, to tell whether anything else changed.
     var still: Project { var q = self
-        for i in q.slides.indices { for c in q.slides[i].photos.indices where q.slides[i].photos[c] != nil { q.slides[i].photos[c]!.cx = 0; q.slides[i].photos[c]!.cy = 0; q.slides[i].photos[c]!.fixes = nil }
-            if let w = q.slides[i].words { for j in w.indices { q.slides[i].words![j].x = 0; q.slides[i].words![j].y = 0 } } }
+        for i in q.slides.indices { for c in q.slides[i].photos.indices where q.slides[i].photos[c] != nil { q.slides[i].photos[c]!.cx = 0; q.slides[i].photos[c]!.cy = 0; q.slides[i].photos[c]!.zoom = 1; q.slides[i].photos[c]!.tilt = nil; q.slides[i].photos[c]!.fixes = nil }
+            if let w = q.slides[i].words { for j in w.indices { q.slides[i].words![j].x = 0; q.slides[i].words![j].y = 0; q.slides[i].words![j].size = 1 } } }
         return q }
 }

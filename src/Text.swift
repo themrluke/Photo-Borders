@@ -128,7 +128,7 @@ struct WordsLayer: View {
         let sharp = u <= 0.5 ? 1 : u <= 0.75 ? 1.5 : 2.0
         ForEach(slide.texts.filter { $0.behind == behind }) { w in
             if let i = wordsImage(w, unit: 1) { let r = wordsRect(w, i, canvas: CGSize(width: canvas.width / u, height: canvas.height / u))
-                let n = live ? sharp : 1, j = n > 1 ? wordsImage(w, unit: n) ?? i : i, k = j === i ? u : u / n
+                let n = live && st.sizing != w.id ? sharp : 1, j = n > 1 ? wordsImage(w, unit: n) ?? i : i, k = j === i ? u : u / n
                 Image(decorative: j, scale: 1).resizable().interpolation(.high).frame(width: Double(j.width) * k, height: Double(j.height) * k).position(x: r.midX * u, y: r.midY * u) }
         }.allowsHitTesting(false)
     }
@@ -171,9 +171,9 @@ struct Guides: View {
 }
 struct FrontLayer: View {
     @Environment(Store.self) var st
-    let slide: Slide, i: Int, u: Double
+    let slide: Slide, i: Int, u: Double, look: Project
     var body: some View {
-        let fr = frames(slide, st.look, unit: 1), f = fr[i]
+        let fr = frames(slide, look, unit: 1), f = fr[i]
         if let ph = slide.photos[i] {
             let key = Store.frontKey(ph, slide), pl = placement(ph, f)
             ZStack {
@@ -182,7 +182,7 @@ struct FrontLayer: View {
                     Image(nsImage: c.image).resizable().interpolation(.high).frame(width: c.box.width * k, height: c.box.height * k)
                         .position(x: (pl.rect.minX - f.minX) * u + c.box.midX * k, y: (pl.rect.minY - f.minY) * u + c.box.midY * k) }
             }
-            .frame(width: f.width * u, height: f.height * u).clipped()
+            .frame(width: f.width * u, height: f.height * u).rotationEffect(.degrees(ph.turn)).frame(width: f.width * u, height: f.height * u).clipped()
             .mask { let on = boxesOn(i, slide, fr); if !on.isEmpty {   // boxes stay on top
                 Path { q in q.addRect(CGRect(x: 0, y: 0, width: f.width * u, height: f.height * u)); for b in on { q.addRect(CGRect(x: (b.minX - f.minX) * u, y: (b.minY - f.minY) * u, width: b.width * u, height: b.height * u)) } }.fill(style: FillStyle(eoFill: true)) } else { Rectangle() } }
             .position(x: f.midX * u, y: f.midY * u).allowsHitTesting(false)
@@ -240,8 +240,8 @@ struct WordsPanel: View {
                     else if st.fronts[k] == nil { Text("Finding the subject…").foregroundStyle(.secondary) }
                     Button(cells.count > 1 ? "Fix mask by hand, \(ph.name)…" : "Fix mask by hand…") { st.paint(s.id, i) } } }
                 if s.frontMode == "sky" || cells.contains(where: { i in s.photo(i).flatMap { st.fronts[Store.frontKey($0, s)]?.usedSky } ?? false }) {
-                    Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = $0 / 100 }), range: 0...100, unit: "%", step: 5, normal: 40, quick: true) }
-                Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2, quick: true); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0, quick: true)
+                    Knob(title: "Sky reach", v: Binding(get: { s.skyReach * 100 }, set: { s.skyReach = $0 / 100 }), range: 0...100, unit: "%", step: 5, normal: 40) }
+                Knob(title: "Trim edge", v: $s.trimStep, range: 0...12, unit: "", normal: 2); Knob(title: "Soften edge", v: $s.softStep, range: 0...12, unit: "", normal: 0)
             }
         }
         ForEach(s.texts) { t in     // by identity, because a control may ask once more after its text is removed
@@ -256,6 +256,7 @@ struct WordsRow: View, Equatable {
     let shown: Words
     @Binding var s: Slide
     @Binding var w: Words
+    func lighter(_ on: Bool) { st.resizing(shown.id, on) }
     var body: some View {
         Section {
             // a text editor, so Return always starts a new line, and confirms the characters when typing Chinese
@@ -276,15 +277,15 @@ struct WordsRow: View, Equatable {
             }
             let m = Fonts.members(Fonts.family(w.font))
             if m.count > 1 { Picker("Style", selection: $w.font) { ForEach(m, id: \.ps) { Text($0.name).tag($0.ps) } } }
-            Knob(title: "Size", v: $w.size, range: 20...900, normal: 170, quick: true)
+            Knob(title: "Size", v: $w.size, range: 20...900, normal: 170, watch: { _ = $0.p }, during: lighter)
             ColorPicker("Colour", selection: Binding(get: { Color(.sRGB, red: w.color[0], green: w.color[1], blue: w.color[2]) },
                 set: { if let c = NSColor($0).usingColorSpace(.sRGB) { w.color = [c.redComponent, c.greenComponent, c.blueComponent].map { min(1, max(0, $0)) } } }), supportsOpacity: false)
             HStack(spacing: 5) { ForEach(swatches, id: \.self) { c in
                 Button { w.color = c } label: { Circle().fill(Color(.sRGB, red: c[0], green: c[1], blue: c[2])).overlay(Circle().stroke(.gray.opacity(0.6))).frame(width: 17, height: 17) }.buttonStyle(.plain) } }
-            Knob(title: "Opacity", v: Binding(get: { w.alpha * 100 }, set: { w.alpha = $0 / 100 }), range: 5...100, unit: "%", normal: 100, quick: true)
+            Knob(title: "Opacity", v: Binding(get: { w.alpha * 100 }, set: { w.alpha = $0 / 100 }), range: 5...100, unit: "%", normal: 100, during: lighter)
             Toggle("Vertical", isOn: $w.vertical)
-            if !w.vertical { Knob(title: "Letter spacing", v: $w.spacing, range: -20...100, unit: "%", normal: 0, quick: true) }
-                Knob(title: w.vertical ? "Letter spacing" : "Line spacing", v: $w.lineGap, range: -50...150, unit: "%", normal: 0, quick: true)
+            if !w.vertical { Knob(title: "Letter spacing", v: $w.spacing, range: -20...100, unit: "%", normal: 0, during: lighter) }
+                Knob(title: w.vertical ? "Letter spacing" : "Line spacing", v: $w.lineGap, range: -50...150, unit: "%", normal: 0, during: lighter)
                     .disabled(!w.vertical && !w.text.contains("\n")).help(w.vertical || w.text.contains("\n") ? "" : "Press Return in the text to add a second line")
             HStack { Button("Centre across") { w.x = wordsImage(w, unit: 1).map { -inkOffset($0).x / (canvasSize(s, st.look, unit: 1).width / 2) } ?? 0 }; Button("Remove", role: .destructive) { let id = w.id; s.texts.removeAll { $0.id == id } } }
         } header: { Text(w.text.isEmpty ? "Empty text" : w.text).lineLimit(1) }
