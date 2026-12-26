@@ -87,7 +87,8 @@ func levelAngle(_ url: URL) throws -> Double? {
         var b = [UInt8](repeating: 0, count: cw * ch * 4)
         guard let c = CGContext(data: &b, width: cw, height: ch, bitsPerComponent: 8, bytesPerRow: cw * 4, space: sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
         c.interpolationQuality = .high; c.translateBy(x: Double(cw) / 2, y: Double(ch) / 2); c.rotate(by: -t * .pi / 180); c.scaleBy(x: q, y: q); c.draw(small, in: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
-        let g = (0..<cw * ch).map { 0.3 * Float(b[$0 * 4]) + 0.59 * Float(b[$0 * 4 + 1]) + 0.11 * Float(b[$0 * 4 + 2]) }
+        var g = [Float](repeating: 0, count: cw * ch)
+        for i in 0..<cw * ch { let red = Float(b[i * 4]), green = Float(b[i * 4 + 1]), blue = Float(b[i * 4 + 2]); g[i] = 0.3 * red + 0.59 * green + 0.11 * blue }
         if let l = lean(straightEdges(g, cw, ch)) { lock.lock(); found[n] = l - t; lock.unlock() }
     }
     let all = found.compactMap { $0 }.sorted(); guard all.count >= 4 else { return nil }

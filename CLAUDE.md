@@ -64,6 +64,7 @@ Look at the exported pictures as well as running checks.
 - `Knob` watches for changes and `Dial` is the slider itself, rebuilt only when what it shows differs. Without that split, every slider that watched the post was laid out again on each step, and text size fell from 120 to 95 fps.
 - Text is redrawn at every step of its sliders, so `Store.sizing` has it drawn at standard sharpness until you stop. In full screen the sharper version took 2.25 times the pixels.
 - `Wide` fills the display by resizing the normal window. macOS keeps titled windows below the notch, so it replaces `constrainFrameRect` for our window while the mode is on. macOS's own full screen leaves the notch strip black.
+- GitHub's compiler gives up on long lines of mixed maths that build fine here. Check with `-Xfrontend -warn-long-expression-type-checking=250`.
 - Measure frame rates as well as work per step: the averages looked better while two sliders had become slower.
 - Moves, zooms and rotation don't rebuild the controls until they stop for 0.2 seconds (`Project.still`, `catchUp`).
 - A rotated photo is worked out unrotated (`placement`), then turned around the middle of its frame, both in the window and in the export. `turned` in `Level.swift` rotates and resizes in one step. Unrotated photos still use Apple's resize, so old posts export unchanged.
