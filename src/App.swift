@@ -158,7 +158,7 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
         sel = n[0].id
     }
     /// Gaps in the middle of a slide start at the border width.
-    private func fresh(_ s: Slide) -> Slide { var s = s; if s.split == nil, s.layout.boxed || s.layout == .cutout { s.split = p.bg }; return s }
+    private func fresh(_ s: Slide) -> Slide { var s = s; if s.split == nil, s.layout.boxed { s.split = p.bg }; return s }
     /// A setting of the whole post. Reading it doesn't tie the control to every change in the post.
     func of<T>(_ k: WritableKeyPath<Project, T>) -> Binding<T> { Binding(get: { self.now[keyPath: k] }, set: { self.p[keyPath: k] = $0 }) }
     func index(_ id: UUID?) -> Int? { p.slides.firstIndex { $0.id == id } }
@@ -329,14 +329,6 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
         if let c = current { presetName = ""; exporting = false; message = "These options are already saved as “\(c.name)”."; return }
         presets.removeAll { $0.name == n }; presets.append(Preset(name: n, ratioH: p.ratioH, outW: p.outW, png: p.png, quality: p.quality)); presetName = ""; savePresets()
     }
-    func pickGrid() {
-        guard let b = choose(many: true, "Pick the four background photos") else { return }
-        let who = choose(many: false, "Now pick the photo with the person or subject to cut out")?.first
-        let u = Array(Self.images(b).prefix(4)); if b.count > 4 { message = "The grid holds four backgrounds, so only the first four were used." }
-        busy = "Opening photos…"
-        queue.addOperation { var ph: [Photo?] = u.map(loadPhoto); while ph.count < 4 { ph.append(nil) }; ph.append(who.flatMap(loadPhoto)); DispatchQueue.main.async {
-            self.busy = nil; self.put([Slide(layout: .cutout, photos: ph)]) } }
-    }
     func pickOver(_ l: Layout) {
         guard let back = choose(many: false, "Pick the background photo")?.first, let b = choose(many: true, "Now pick the \(l.over) photos for the boxes. They go in from top to bottom in filename order.") else { return }
         let u = [back] + Self.images(b).prefix(l.over); if b.count > l.over { message = "This layout holds \(l.over) boxes, so only the first \(l.over) photos were used." }
@@ -388,14 +380,15 @@ let snap = ProcessInfo.processInfo.environment["PB_SNAP"].map { $0.components(se
         // every photo stays in the post: what the new layout can't hold gets its own slides after this one
         if s.layout == .swap && l == .boxes { s.photos = [s.photos[0], nil, s.photos[2], nil]; s.layout = l; p.slides[i] = s; return }   // the top half stays as it is
         var pool = s.layout == .swap ? Array(s.photos.prefix(2)) : s.layout == .boxes ? boxCells(s.photos) : s.photos
-        if s.layout == .cutout, let q = pool.last ?? nil { pool[4] = Photo(path: q.path, w: q.w, h: q.h, fixes: q.fixes) }
+        if s.subject, let q = pool[4] { pool[4] = Photo(path: q.path, w: q.w, h: q.h, fixes: q.fixes) }
         let all = pool.compactMap { $0 }, had: [Photo?] = Array(all.prefix(l.holds))
         p.slides.insert(contentsOf: arrange(Array(all.dropFirst(l.holds)), as: nil), at: i + 1)
+        if s.layout == .cutout { if s.rim == 0 { s.rim = nil }; if s.split == 0 { s.split = nil } }      // the grid's own start of no borders doesn't carry over
         s.layout = l
+        if l == .cutout { s.rim = 0; s.split = 0 }
         if l == .swap { s.photos = swapCells(had.first ?? nil, had.count > 1 ? had[1] : nil); p.slides[i] = s; return }
         s.photos = l == .boxes ? boxCells(had) : had
         while s.photos.count < l.holds { s.photos.append(nil) }
-        if l == .cutout { s.photos.append(nil) }
         p.slides[i] = s
     }
     // The export page: options, then progress, then the finished pictures
@@ -630,7 +623,7 @@ struct SlideView: View {
                 if slide.subjectOver { FrontLayer(slide: slide, i: 0, u: u, look: look) }
                 WordsLayer(slide: slide, behind: true, live: live, canvas: c, u: u)
                 ForEach(cellsBehindWords(slide, look), id: \.self) { i in FrontLayer(slide: slide, i: i, u: u, look: look) }
-                if slide.layout == .cutout { Cut(slide: slide, f: inner(slide, look, unit: 1), u: u, canvas: c, live: live) }
+                if slide.subject { Cut(slide: slide, f: inner(slide, look, unit: 1), u: u, canvas: c, live: live) }
                 WordsLayer(slide: slide, behind: false, live: live, canvas: c, u: u)
                 if live && !slide.texts.isEmpty { WordsHandles(slide: slide, canvas: c, u: u); Guides(canvas: c) }
                 if live { ForEach(full.indices, id: \.self) { i in let r = full[i]; Replace(slide: slide, i: i, f: CGRect(x: r.minX * u, y: r.minY * u, width: r.width * u, height: r.height * u)) } }
@@ -780,13 +773,14 @@ struct Inspector: View {
                 let one = st.slide(st.panel.slides[i])
                 Section("This slide") {
                     Picker("Layout", selection: Binding(get: { one.wrappedValue.layout }, set: { if let k = st.index(one.wrappedValue.id) { st.setLayout(k, $0) } })) { ForEach(Layout.allCases, id: \.self) { Text($0.title).tag($0) } }
+                    if one.wrappedValue.layout == .cutout { Toggle("Subject on top", isOn: Binding(get: { one.wrappedValue.subject }, set: { st.step(); one.wrappedValue.subject = $0 })).help("Cuts a person or subject out of another photo and lays them over the grid") }
                     if ![.swap, .boxes, .over2, .over3, .cutout].contains(one.wrappedValue.layout) { Toggle("Show whole photo, no crop", isOn: one.whole) }
                     Knob(title: "Border width", v: Binding(get: { one.wrappedValue.rim ?? st.now.side }, set: { if one.wrappedValue.rim != nil || $0 != st.now.side || !st.now.linked { one.wrappedValue.rim = $0 } }), range: 0...200, normal: st.panel.side,
                          own: one.wrappedValue.rim != nil, follow: { one.wrappedValue.rim = nil })
                     if one.wrappedValue.layout == .stack {
                         Knob(title: "Gap between photos", v: Binding(get: { one.wrappedValue.seam ?? st.now.bg }, set: { if one.wrappedValue.seam != nil || $0 != st.now.bg { one.wrappedValue.seam = $0 } }), range: 0...200, normal: st.panel.bg,
                              own: one.wrappedValue.seam != nil, follow: { one.wrappedValue.seam = nil }) }
-                    if one.wrappedValue.layout == .cutout { Knob(title: "Gap between backgrounds", v: one.gap, range: 0...200, normal: st.panel.bg) }
+                    if one.wrappedValue.layout == .cutout { Knob(title: "Gap between photos", v: one.gap, range: 0...200, normal: 0) }
                     if one.wrappedValue.layout.boxed {
                         let r = frames(one.wrappedValue, st.panel, unit: 1)[0]
                         Knob(title: "Box width", v: one.bw, range: 100...max(101, r.width), normal: 480)
@@ -807,7 +801,7 @@ struct Inspector: View {
                     if [.stack, .swap, .boxes].contains(one.wrappedValue.layout) { Button("Swap top and bottom") { one.wrappedValue.photos.swapAt(0, 1); if one.wrappedValue.photos.count > 2 { one.wrappedValue.photos.swapAt(2, 3) } } }
                 }
                 WordsPanel(s: one)
-                if one.wrappedValue.layout == .cutout { CutPanel(s: one) }
+                if one.wrappedValue.subject { CutPanel(s: one) }
                 ForEach(0..<min(4, one.wrappedValue.photos.count), id: \.self) { c in
                     if let ph = one.wrappedValue.photo(c) {
                         Section((one.wrappedValue.layout.over > 0 ? ["Background: ", "Top box: ", one.wrappedValue.layout == .over2 ? "Bottom box: " : "Middle box: ", "Bottom box: "][c] : one.wrappedValue.layout.boxed ? ["Top: ", "Bottom: ", "Top box: ", "Bottom box: "][c] : one.wrappedValue.layout == .cutout ? ["Top left: ", "Top right: ", "Bottom left: ", "Bottom right: "][c] : "") + ph.name) {
@@ -895,7 +889,7 @@ struct AddMenu: View {
     @Environment(Store.self) var st
     var body: some View {
         Menu("Add photos") { Button("One per slide…") { st.pick(nil) }; Divider()
-            Button("Stacked in twos…") { st.pick(.stack) }; Button("Swapped centres, in twos…") { st.pick(.swap) }; Button("Boxes, in fours…") { st.pick(.boxes) }; Button("Two boxes on a photo…") { st.pickOver(.over2) }; Button("Three boxes on a photo…") { st.pickOver(.over3) }; Button("Cut-out on a grid…") { st.pickGrid() }; Button("Each across two slides…") { st.pick(.swipe) } }
+            Button("Stacked in twos…") { st.pick(.stack) }; Button("Swapped centres, in twos…") { st.pick(.swap) }; Button("Boxes, in fours…") { st.pick(.boxes) }; Button("Two boxes on a photo…") { st.pickOver(.over2) }; Button("Three boxes on a photo…") { st.pickOver(.over3) }; Button("2x2 grid, in fours…") { st.pick(.cutout) }; Button("Each across two slides…") { st.pick(.swipe) } }
     }
 }
 struct UndoButton: View {

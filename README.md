@@ -6,7 +6,7 @@ App to easily edit photo style and export for instagram carousel in maximum qual
 
 ## What it does
 
-- **Layouts:** one photo, two stacked, one photo across two swipeable slides, swapped centres, boxes with four photos, two or three boxes on a background photo, or a cut-out subject over a four-photo grid.
+- **Layouts:** one photo, two stacked, one photo across two swipeable slides, swapped centres, boxes with four photos, two or three boxes on a background photo, or a 2x2 grid, with or without a cut-out subject on top.
 - **Full screen:** click the two arrows beside Export, or press Shift-Command-F, to fill the whole display, beside the notch too. Push the pointer to the top for the menu bar. Escape goes back.
 - **Borders:** adjustable width and colour. Cropping and zooming never change the border.
 - **Text:** English or Chinese, any installed font, in front of or behind the subject.
@@ -48,9 +48,11 @@ Text starts **behind the subject**; turn that off to put it in front. If the wro
 
 Click **Fix mask by hand** in the text or subject settings. Pink is the part that stays in front. Paint to add to it, or choose **Remove** to take parts away; holding Option swaps the two. **Feather** sets how softly the brush fades out. Trim edge and Soften edge work on what you paint as well as on what the app found. Scroll to move around the photo and pinch to zoom, which also makes the brush finer. **Clear all** goes back to the mask the app found. If the app finds no subject, you can paint one from nothing.
 
-### Cut-out on a grid
+### 2x2 grid
 
-Choose **Add photos > Cut-out on a grid**. Pick four background photos, then the photo with the subject. The subject is cut out automatically. Drag it to move it, and use **Size**, **Trim edge** and **Soften edge** to adjust it. For a difficult subject, fix the mask by hand, or use a transparent PNG made in another app.
+Choose **Add photos > 2x2 grid**. Every four photos fill one grid. It starts with no border and no gaps, on that slide only; **Border width** and **Gap between photos** change that.
+
+Turn on **Subject on top** to lay a person or subject over the grid, then add their photo in the box that appears. They are cut out automatically. Switching it off keeps their photo for later. Drag it to move it, and use **Size**, **Trim edge** and **Soften edge** to adjust it. For a difficult subject, fix the mask by hand, or use a transparent PNG made in another app.
 
 ### Swapped centres
 

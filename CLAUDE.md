@@ -59,6 +59,7 @@ Look at the exported pictures as well as running checks.
 - The brush window draws the photo and mask once and only moves the finished pictures (`Placed`). Each part of it reads only what it needs from `Brush`. The Zoom slider follows at about 15 times a second, because redrawing it was two thirds of the cost of a zoom.
 - Brush strokes are saved on the photo and laid over the found mask. The subject's own box still sets a cut-out's size, so painting never moves it.
 
+- The 2x2 grid is saved as `cutout`, its first name. It has a subject when `photos` holds a fifth space, which every post from before the switch has, so those keep theirs. Without one, the photo waits in `Slide.parked`.
 - A slide's own border is `Slide.rim` and its own stacked gap is `Slide.seam`. Nil means it follows the post.
 - See-through text is blended in sRGB by `lay`, the way the window shows it. Only partly see-through pixels go that way, or the rest would shift by a level.
 - Undo does nothing while the mouse button is down, so tests that use it must wait for the button.

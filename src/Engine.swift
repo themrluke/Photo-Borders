@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 // ---------- Model ----------
 enum Layout: String, Codable, CaseIterable { case single, stack, swipe, swap, boxes, over2, over3, cutout
-    var title: String { self == .single ? "One photo" : self == .stack ? "Two stacked" : self == .swipe ? "Across two slides" : self == .swap ? "Swapped centres" : self == .boxes ? "Boxes, four photos" : self == .over2 ? "Two boxes on a photo" : self == .over3 ? "Three boxes on a photo" : "Cut-out on a grid" }
+    var title: String { self == .single ? "One photo" : self == .stack ? "Two stacked" : self == .swipe ? "Across two slides" : self == .swap ? "Swapped centres" : self == .boxes ? "Boxes, four photos" : self == .over2 ? "Two boxes on a photo" : self == .over3 ? "Three boxes on a photo" : "2x2 grid" }
     var boxed: Bool { self == .swap || self == .boxes }     // two halves with a box in each
     var over: Int { self == .over2 ? 2 : self == .over3 ? 3 : 0 }       // equal boxes, one above the other, on a background photo
     var holds: Int { over > 0 ? over + 1 : self == .cutout || self == .boxes ? 4 : self == .stack || self == .swap ? 2 : 1 }
@@ -33,7 +33,11 @@ struct Slide: Codable, Identifiable, Equatable {
     var boxW: Double?, boxH: Double?, split: Double?
     var bw: Double { get { boxW ?? layout.box.w } set { boxW = newValue } }
     var bh: Double { get { boxH ?? layout.box.h } set { boxH = newValue } }
-    // Cut-out only. Four backgrounds, then the subject's photo last. Edge settings are in steps of half a slide pixel.
+    // 2x2 grid only (saved as "cutout"). Four photos, then a fifth space while a subject lies on top. Switched off, its photo waits in `parked`.
+    var parked: Photo?
+    var subject: Bool { get { layout == .cutout && photos.count > 4 }
+        set { guard layout == .cutout, newValue != subject else { return }; if newValue { photos.append(parked); parked = nil } else { parked = photos[4]; photos.removeLast(photos.count - 4) } } }
+    // Edge settings are in steps of half a slide pixel.
     var who: Int?, trim: Double?, soft: Double?, over: Bool?
     var whom: Int { get { who ?? 0 } set { who = newValue } }
     var trimStep: Double { get { trim ?? 2 } set { trim = newValue } }
@@ -221,7 +225,7 @@ func render(_ s: Slide, _ p: Project) throws -> [CGImage] {
         for b in boxesOn(i, s, all) { top = top.applyingFilter("CISourceOutCompositing", parameters: ["inputBackgroundImage": CIImage(color: .white).cropped(to: flip(b))]) }
         canvas = lay(top, over: canvas)
     }
-    if s.layout == .cutout, s.photos.count > 4, let ph = s.photos[4] {
+    if s.subject, let ph = s.photos[4] {
         let f = inner(s, p, unit: u), sub = try cutSubject(ph, s)
         let (k, r) = subjectRect(ph, box: sub.box.size, stands: sub.standsOnEdge, in: f)
         let whole = try cutImage(ph.url, sub, trim: s.trimPx * u / k, soft: s.softPx * u / k, fixes: ph.fixes).transformed(by: .init(translationX: -sub.box.minX, y: -sub.box.minY)), up: CIImage
@@ -291,7 +295,7 @@ func renamed(_ ph: Photo) -> String? {
     return there[0].path
 }
 extension Project {
-    mutating func move(_ old: String, to new: String) { for i in slides.indices { for c in slides[i].photos.indices where slides[i].photos[c]?.path == old { slides[i].photos[c]!.path = new } } }
+    mutating func move(_ old: String, to new: String) { for i in slides.indices { for c in slides[i].photos.indices where slides[i].photos[c]?.path == old { slides[i].photos[c]!.path = new }; if slides[i].parked?.path == old { slides[i].parked!.path = new } } }
 }
 /// Changes whenever the file is saved again, so nothing old is reused.
 func saved(_ url: URL) -> Date? { (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
@@ -308,6 +312,7 @@ func shrink(_ g: CGImage, to most: Int) -> CGImage? {
 /// Without a layout every photo gets its own slide: tall ones fill it, wide ones are shown whole with the same side borders.
 func arrange(_ photos: [Photo], as l: Layout?) -> [Slide] {
     if l == .boxes { return stride(from: 0, to: photos.count, by: 4).map { Slide(layout: .boxes, photos: boxCells(Array(photos[$0..<min($0 + 4, photos.count)]))) } }
+    if l == .cutout { return stride(from: 0, to: photos.count, by: 4).map { a in Slide(layout: .cutout, photos: (a..<a + 4).map { $0 < photos.count ? photos[$0] : nil }, split: 0, rim: 0) } }     // starts with no borders
     if let l, l.over > 0 { return stride(from: 0, to: photos.count, by: l.holds).map { a in Slide(layout: l, photos: (a..<a + l.holds).map { $0 < photos.count ? photos[$0] : nil }) } }
     var out: [Slide] = [], held: Photo?, spot = 0
     for ph in photos {

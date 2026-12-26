@@ -70,9 +70,9 @@ func wordsRect(_ w: Words, _ i: CGImage, canvas c: CGSize) -> CGRect {
     let s = CGSize(width: Double(i.width), height: Double(i.height))
     return CGRect(x: (c.width / 2 * (1 + w.x) - s.width / 2).rounded(), y: (c.height / 2 * (1 + w.y) - s.height / 2).rounded(), width: s.width, height: s.height)
 }
-/// Which photos have words passing behind their subject. The cut-out layout uses its own subject instead.
+/// Which photos have words passing behind their subject. A grid with a subject on top uses that subject instead.
 func cellsBehindWords(_ s: Slide, _ p: Project) -> [Int] {
-    guard s.layout != .cutout else { return [] }
+    guard !s.subject else { return [] }
     let c = canvasSize(s, p, unit: 1), r = s.texts.filter(\.behind).compactMap { w in wordsImage(w, unit: 1).map { wordsRect(w, $0, canvas: c) } }
     return frames(s, p, unit: 1).enumerated().compactMap { i, f in i < s.photos.count && s.photos[i] != nil && r.contains { $0.intersects(f) } ? i : nil }.sorted { a, b in s.subjectOver ? a > b : a < b }   // a subject over the boxes goes on last
 }
@@ -232,7 +232,7 @@ struct WordsPanel: View {
     var body: some View {
         Section("Text") {
             Button("Add text") { var w = Words(); if let l = s.texts.last { w = l; w.id = UUID(); w.y = min(0.8, l.y + 0.3) }; s.texts.append(w) }
-            if s.subjectOver || s.texts.contains(where: \.behind) && s.layout != .cutout {
+            if s.subjectOver || s.texts.contains(where: \.behind) && !s.subject {
                 let cells = Array(Set(cellsBehindWords(s, st.look) + (s.subjectOver ? [0] : []))).sorted()
                 Picker(s.subjectOver ? "Stands in front" : "In front of the text", selection: $s.frontMode) { if !s.subjectOver { Text("Automatic").tag("auto") }; Text("The subject").tag("subject"); Text("All but the sky").tag("sky") }
                 ForEach(cells, id: \.self) { i in if let ph = s.photo(i) { let k = Store.frontKey(ph, s)

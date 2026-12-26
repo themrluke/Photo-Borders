@@ -41,7 +41,7 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
     }
 
     static func main() throws {
-        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try turning(); try text(); saving(); try renaming(); posts(); undoing(); try brush(); try exporting(); try found() }
+        if ProcessInfo.processInfo.environment["PB_ONLY"] != "window" { borders(); try ownBorder(); try rendering(); try turning(); try text(); saving(); try renaming(); posts(); undoing(); try grid(); try brush(); try exporting(); try found() }
         WindowTest.main()       // ends by calling finish()
     }
     static func finish() -> Never { print(failures == 0 ? "All tests passed" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1) }
@@ -223,10 +223,31 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
         st.sliding = false; check("and they catch up when it is let go", st.panel == st.p && st.calm.side == 77)
         st.paint(st.p.slides[0].id, 0); check("while painting, only the painting can be undone", !st.canUndo)
         st.donePainting(); check("afterwards everything can be undone again", st.canUndo)
-        for l in [Layout.boxes, .swap, .cutout] {
+        for l in [Layout.boxes, .swap] {
             st.newPost(); st.p.side = 31; st.setLayout(0, l); let a = st.p.slides[0].gap; st.newPost(); st.put([slide(l)])
             check("\(l): the gap starts at the border width", a == 31 && st.p.slides[0].gap == 31, "\(a), \(st.p.slides[0].gap)")
         }
+    }
+
+    static func grid() throws {
+        let four = solidPhotos.map(fresh), st = Store(); st.newPost(); st.p.side = 24
+        st.put(arrange(four + [four[0]], as: .cutout)); let s = st.p.slides[0]
+        check("a 2x2 grid starts plain, with no borders", st.p.slides.count == 2 && s.photos == four && !s.subject && s.gap == 0 && s.rim == 0 && s.photos.count == 4 && st.p.slides[1].photos.filter { $0 == nil }.count == 3)
+        let q = pixels(try render(s, st.p)[0]); var wrong = 0
+        for y in 0..<1440 { for x in 0..<1080 { let e = flat[(y < 720 ? 0 : 2) + (x < 540 ? 0 : 1)], k = (y * 1080 + x) * 4; if q[k] != e[0] || q[k + 1] != e[1] || q[k + 2] != e[2] { wrong += 1 } } }
+        check("its photos fill the whole slide", wrong == 0, "\(wrong)")
+        check("the other slides keep the post's border", frames(slide(.single), st.p, unit: 1)[0].minX == 24 && st.p.side == 24)
+        st.p.slides[0].subject = true; check("switching the subject on adds its empty box and leaves the borders", st.p.slides[0].photos == four + [nil] && st.p.slides[0].rim == 0)
+        var who = fresh(busy); who.cx = 0.4; who.zoom = 0.7; st.p.slides[0].photos[4] = who
+        st.p.slides[0].subject = false; check("switching it off keeps the photo for later", st.p.slides[0].photos == four && st.p.slides[0].parked == who)
+        let back = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(st.p)); check("which is saved too", back == st.p)
+        var moved = st.p; moved.move(who.path, to: "/new.png"); check("and followed when it is renamed", moved.slides[0].parked?.path == "/new.png")
+        st.p.slides[0].subject = true; check("switching it on again brings the photo back as it was", st.p.slides[0].photos == four + [who] && st.p.slides[0].parked == nil)
+        let older = try JSONDecoder().decode(Slide.self, from: JSONEncoder().encode(Slide(layout: .cutout, photos: four + [who], split: 24)))
+        check("grids from older posts keep their subject and borders", older.subject && older.gap == 24 && older.rim == nil)
+        st.newPost(); st.p.side = 24; st.put([slide(.boxes)]); st.setLayout(0, .cutout); check("changing to a grid starts it plain", st.p.slides[0].rim == 0 && st.p.slides[0].gap == 0 && !st.p.slides[0].subject)
+        st.setLayout(0, .stack); check("and changing back follows the post again", st.p.slides[0].rim == nil && st.p.slides[0].photos.count == 2)
+        var w = Words(); w.text = "HHHH"; w.size = 300; w.y = 0; w.behind = true; var worded = s; worded.texts = [w]; check("text can go behind the grid's own subjects", !cellsBehindWords(worded, st.p).isEmpty); worded.subject = true; check("but not while there is one on top", cellsBehindWords(worded, st.p).isEmpty)
     }
 
     static func brush() throws {
@@ -361,7 +382,7 @@ func furthest(_ a: [UInt8], _ b: [UInt8]) -> Int { a.count == b.count ? zip(a, b
         var lost: [String] = []
         func names(_ s: [Slide]) -> Set<String> { Set(s.flatMap { $0.photos.compactMap { $0?.name } }) }
         for a in Layout.allCases { for b in Layout.allCases { st.p.slides = [slide(a)]; let was = names(st.p.slides); st.setLayout(0, b)
-            if names(st.p.slides) != was || st.p.slides[0].photos.count != slide(b).photos.count { lost.append("\(a) to \(b)") } } }
+            if names(st.p.slides) != was || st.p.slides[0].photos.count != (b == .cutout && a != b ? 4 : slide(b).photos.count) { lost.append("\(a) to \(b)") } } }
         check("changing layout never loses a photo", lost.isEmpty, lost.joined(separator: ", "))
     }
 
@@ -408,6 +429,7 @@ struct WindowTest: App {
             show(l); steps.append { let s = st.p.slides[2]; st.clear(s.id, 0); st.over = .init(slide: s.id, cell: 0); st.dropping = st.over }; steps.append { st.dropping = nil }
             show(l); steps.append { let s = st.p.slides[2]; st.over = .init(slide: s.id, cell: 0); st.aim(s.id, 0, true) }; steps.append { st.aim(st.p.slides[2].id, 0, false); st.over = nil }
             for m in Layout.allCases { show(l); steps.append { st.setLayout(2, m) } }
+            if l == .cutout { for on in [false, true, false, true] { show(l); steps.append { st.p.slides[2].subject = on } } }
         }
         steps.append { print("      window: mask brush"); fflush(stdout) }; show(.single)
         steps.append { st.paint(st.sel!, 0) }; for _ in 0..<8 { steps.append {} }
